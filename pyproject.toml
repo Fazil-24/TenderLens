@@ -1,0 +1,82 @@
+[project]
+name = "tenderlens"
+version = "0.1.0"
+description = "Agentic redesign of government tender evaluation (proof of concept)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "langchain-core",
+    "langchain-openai",
+    "langchain-google-genai",
+    "langchain-ollama",
+    "pydantic>=2",
+    "pydantic-settings",
+    "pymupdf",
+    "pytesseract",
+    "opencv-python-headless",
+    "presidio-analyzer",
+    "presidio-anonymizer",
+    "rapidfuzz",
+    "rank-bm25",
+    "reportlab",
+    "arabic-reshaper",
+    "python-bidi",
+    "pdf2image",
+    "sqlmodel",
+    "structlog",
+    "streamlit",
+    "fastapi",
+    "uvicorn",
+    "python-multipart",
+    "python-docx",
+    "typer",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+langfuse = ["langfuse"]
+
+[project.scripts]
+tenderlens = "tenderlens.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "ruff",
+    "mypy",
+    "httpx",
+    "types-PyYAML",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "evals"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# langsmith's auto-loaded pytest plugin imports uuid_utils, whose DLL this machine's Windows
+# Application Control policy blocks. We do not use langsmith test tracking.
+addopts = "-ra --strict-markers -p no:langsmith_plugin"
+
+[tool.coverage.run]
+source = ["src/tenderlens"]
+
+[tool.mypy]
+python_version = "3.11"
+plugins = ["pydantic.mypy"]
+files = ["src/tenderlens"]
+warn_unused_configs = true
+
+# Strict on the packages the spec names (§17); the rest uses a lighter baseline.
+[[tool.mypy.overrides]]
+module = ["tenderlens.core.*", "tenderlens.llm.*", "tenderlens.pii.*"]
+strict = true
