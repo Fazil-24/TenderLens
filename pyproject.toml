@@ -61,8 +61,17 @@ src = ["src", "tests", "evals"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+# Bilingual prose literals and name tables are data; wrapping them would hurt readability.
+"evals/synth/content.py" = ["E501"]
+"evals/synth/build.py" = ["E501"]
+"evals/synth/identifiers.py" = ["E501"]
+# Arabic text legitimately contains characters ruff flags as ambiguous (e.g. Arabic comma).
+"evals/**" = ["RUF001", "RUF003"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 # langsmith's auto-loaded pytest plugin imports uuid_utils, whose DLL this machine's Windows
 # Application Control policy blocks. We do not use langsmith test tracking.
 addopts = "-ra --strict-markers -p no:langsmith_plugin"
@@ -73,10 +82,19 @@ source = ["src/tenderlens"]
 [tool.mypy]
 python_version = "3.11"
 plugins = ["pydantic.mypy"]
-files = ["src/tenderlens"]
+files = ["src/tenderlens", "evals"]
 warn_unused_configs = true
 
 # Strict on the packages the spec names (§17); the rest uses a lighter baseline.
 [[tool.mypy.overrides]]
 module = ["tenderlens.core.*", "tenderlens.llm.*", "tenderlens.pii.*"]
 strict = true
+
+# The dataset generator is a dev tool built on untyped libraries (PyMuPDF, reportlab, ...).
+[[tool.mypy.overrides]]
+module = ["evals.*"]
+disallow_untyped_calls = false
+
+[[tool.mypy.overrides]]
+module = ["arabic_reshaper.*", "bidi.*", "reportlab.*"]
+ignore_missing_imports = true
