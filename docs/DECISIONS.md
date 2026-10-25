@@ -65,6 +65,83 @@ about a minute. `data/synthetic/ground_truth.json` is committed and a test fails
 changes it. PDFs are byte-reproducible on one machine and font set (verified for the demo set);
 different fonts change PDF bytes but not the ground truth.
 
+## ADR-009: Text layer first; OCR only for pages with too little text
+A page is OCR'd only if its text layer has fewer than `text_layer_min_chars` (40) normalised
+characters. Digital pages are exact and free; OCR is slow and noisy. OCR pages record the mean
+word confidence, and a page below `ocr_low_confidence` (60) is flagged `LOW_CONFIDENCE`. A page
+whose OCR errors out is kept, empty and flagged (never dropped). Hidden or tiny text stays in the
+text layer: intake does not decide what is suspicious, the injection scanner (phase 3) does.
+
+## ADR-010: Visual-order Arabic text layers are repaired with glyph positions
+Many Arabic PDFs store shaped glyphs (presentation forms) in visual order. MuPDF's own text
+reordering is unreliable (it splits runs at neutral characters such as " - " and returns blocks in
+visual order with logical text inside them). Intake therefore reads the glyphs of every line that
+contains presentation forms, sorts them by x position (the true visual order), inserts a space
+where separately drawn cells have a visible gap, re-runs the bidi algorithm to get logical
+order, then folds presentation forms to base letters with NFKC. Latin/digit runs are protected
+with LRE...PDF so phone numbers and IDs keep their order. Measured on the 17 digital Arabic
+bids: word recall 1.00 against the generator's reference text, and every planted quote and PII
+value is found on its page. Limits: this assumes right-to-left paragraphs and no nested embeddings,
+and it only triggers on presentation forms; Arabic PDFs with logical-order base letters (for
+example from Word) go through the plain path.
+`python-bidi` reverses runs of Arabic-Indic digits, so those runs are reversed back in both the
+generator and intake (`reverse_indic_runs`). This also fixed a display bug in the phase 1 PDFs.
+
+## ADR-011: OCR preprocessing is chosen by measurement, not by the spec's list
+The spec asks for grayscale, denoise, adaptive threshold and deskew. Adaptive thresholding made
+Arabic worse. Measured on the same pages of the Arabic scan (word recall against the reference
+text): threshold + psm 3 = 0.42, threshold + psm 6 = 0.77, gray + denoise(h=5) + deskew + psm 4 =
+0.83. English was about 0.98 whichever way. So the defaults are denoised, deskewed gray at 300
+DPI with psm 4 and no thresholding. `ocr_binarise` turns the spec's threshold step back on.
+Deskew is still estimated on a binary copy (row-profile variance over +-5 degrees).
+The Tesseract data folder is passed by `TESSDATA_PREFIX`, because pytesseract keeps the quotes of
+`--tessdata-dir "..."` literally on Windows.
+
+## ADR-012: Real OCR quality on the synthetic scans (phase 2 measurement)
+Word recall against the reference text, Tesseract `ara` (tessdata_fast) + `eng`:
+| bid | language | mean confidence | word recall |
+|---|---|---|---|
+| bid_03 (demo C) | Arabic | 81.3 | 0.800 |
+| bid_11 | Arabic | 80.8 | 0.889 |
+| bid_27 | Arabic | 80.0 | 0.777 |
+| bid_33 | Arabic | 78.7 | 0.762 |
+| bid_39 | Arabic | 80.7 | 0.752 |
+| bid_06 | English | 91.4 | 0.985 |
+| bid_10 | English | 90.8 | 0.981 |
+| bid_16 | English | 90.6 | 0.988 |
+| bid_24 | English | 90.8 | 0.976 |
+| bid_30 | English | 90.0 | 0.982 |
+
+Arabic scans average 0.796 (range 0.75-0.89), English scans 0.982. The test floors are 0.70
+(Arabic) and 0.95 (English), set below the worst measured value as regression guards.
+Weak spots are real and left visible: Arabic-Indic digits (dates, prices, percentages) and
+phone numbers are often misread, and the price table page of bid C is below the confidence
+threshold, so it is flagged `LOW_CONFIDENCE`. Phase 5 must route findings that cite such pages
+to `NEEDS_REVIEW` and the citation verifier needs its fuzzy path. A larger `ara` model
+(`tessdata_best`) would likely help and was not downloaded without asking.
+
+## ADR-013: Sections
+A heading is a text-layer line at least `heading_size_ratio` (1.15) times the median body size,
+or a numbered/Appendix/Annex/`الملحق` line; for OCR pages (no font size) it is the first
+non-boilerplate line of a page if it is short and does not end with a full stop. Running headers
+and footers (lines that repeat on at least half the pages, digits masked) are excluded from
+section text. Section ids are `<document id>-sNN`; the document id is a hash of tender, role, bid
+slot and file SHA-256, so re-ingesting the same file gives the same ids and is idempotent.
+
+## Deviations from the spec (phase 2)
+- **Adaptive threshold off by default** (ADR-011).
+- **New files not in the spec's layout:** `core/normalise.py` (matching normalisation and bidi
+  repair, shared by intake and later steps).
+- **`tenderlens tender create` added** (needed to get a tender id for `ingest`); `ingest` takes
+  `FILE --tender ID [--role rfp|bid] [--bid-id ID]`. The spec names the command but not its shape.
+- **`python-bidi` and `numpy` are imported by `src/`.** `python-bidi` is a spec dependency
+  (already declared). `numpy` is still undeclared; it is required by the listed
+  `opencv-python-headless`.
+- **Tesseract installed on this machine** with winget (approved), plus `ara.traineddata`
+  (tessdata_fast) downloaded into `var/tessdata` (git-ignored) and wired through a local `.env`.
+- **cv2 under memory pressure:** running two heavy jobs at once made `cv2.warpAffine` raise
+  "Unknown C++ exception". Not a code defect; noted because tests run the OCR integration test.
+
 ## Deviations from the spec (phase 1)
 - **Rasterising with PyMuPDF instead of `pdf2image`:** poppler is not installed on this Windows
   machine, and PyMuPDF (already a dependency) renders pages equally well. `pdf2image` stays in

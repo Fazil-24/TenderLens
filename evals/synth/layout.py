@@ -20,6 +20,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
+from tenderlens.core.normalise import reverse_indic_runs
+
 PAGE_W, PAGE_H = A4
 MARGIN_X = 54.0
 MARGIN_TOP = 70.0
@@ -129,11 +131,11 @@ class PageSpec:
 
 
 # ----------------------------------------------------------------------------- shaping
-# Multi-word runs of Latin/digits (phone numbers, "ISO/IEC 27001"...). In an RTL paragraph the
-# bidi algorithm would show their words in reverse order, so they are wrapped in LRE ... PDF
-# (python-bidi removes the controls and keeps the run left-to-right).
+# Runs of Latin/digits (phone numbers, IDs such as 784-1996-..., "ISO/IEC 27001"...). In an RTL
+# paragraph python-bidi would show their hyphen- or space-separated parts in reverse order, so
+# each run is wrapped in LRE ... PDF (python-bidi removes the controls and keeps it left-to-right).
 _LTR_RUN = re.compile(
-    r"[A-Za-z0-9+][A-Za-z0-9+./:@%,_\-]*(?: [A-Za-z0-9+][A-Za-z0-9+./:@%,_\-]*)+"
+    r"[A-Za-z0-9+][A-Za-z0-9+./:@%,_\-]*(?: [A-Za-z0-9+][A-Za-z0-9+./:@%,_\-]*)*"
 )
 _LRE, _PDF = "‪", "‬"
 
@@ -142,7 +144,8 @@ def shape(text: str, rtl: bool) -> str:
     if not rtl:
         return text
     protected = _LTR_RUN.sub(lambda m: f"{_LRE}{m.group(0)}{_PDF}", text)
-    return str(get_display(arabic_reshaper.reshape(protected)))
+    # python-bidi also reverses Arabic-Indic digit runs, which must read left to right.
+    return reverse_indic_runs(str(get_display(arabic_reshaper.reshape(protected))))
 
 
 def _width(text: str, font: str, size: float, rtl: bool) -> float:
@@ -315,18 +318,19 @@ def render_pdf(pages: list[PageSpec], rtl: bool, title: str, footer_note: str) -
             else:
                 w.y -= block.height
         for k, hidden in enumerate(spec.hidden):
-            y = MARGIN_BOTTOM + 8 + 3 * k
-            if hidden.kind == "white":
-                c.setFillGray(1)
-                c.setFont(_FONT_REGULAR, 7)
-            else:
-                c.setFillGray(0)
-                c.setFont(_FONT_REGULAR, 1)
-            shaped = shape(hidden.text, rtl)
-            if rtl:
-                c.drawRightString(PAGE_W - MARGIN_X, y, shaped)
-            else:
-                c.drawString(MARGIN_X, y, shaped)
+            size = 7.0 if hidden.kind == "white" else 1.0
+            c.setFillGray(1 if hidden.kind == "white" else 0)
+            c.setFont(_FONT_REGULAR, size)
+            # wrapped inside the margins: text drawn past the page edge is clipped by extractors
+            for j, line in enumerate(
+                wrap(hidden.text, _FONT_REGULAR, size, PAGE_W - 2 * MARGIN_X, rtl)
+            ):
+                y = MARGIN_BOTTOM + 8 + 3 * k + (size + 1) * j
+                shaped = shape(line, rtl)
+                if rtl:
+                    c.drawRightString(PAGE_W - MARGIN_X, y, shaped)
+                else:
+                    c.drawString(MARGIN_X, y, shaped)
             c.setFillGray(0)
         c.showPage()
     c.save()

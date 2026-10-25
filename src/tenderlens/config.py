@@ -25,6 +25,15 @@ class Settings(BaseSettings):
     text_layer_min_chars: int = 40
     ocr_dpi: int = 300
     ocr_low_confidence: float = 60.0
+    ocr_languages: str = "ara+eng"
+    ocr_psm: int = 4
+    ocr_denoise_strength: int = 5
+    ocr_binarise: bool = False
+    ocr_workers: int = 4
+    tesseract_cmd: str = ""
+    tessdata_dir: Path | None = None
+    heading_size_ratio: float = 1.15
+    heading_max_chars: int = 100
 
     # verification and routing
     fuzzy_threshold: float = 88.0

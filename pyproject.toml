@@ -68,6 +68,11 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 "evals/synth/identifiers.py" = ["E501"]
 # Arabic text legitimately contains characters ruff flags as ambiguous (e.g. Arabic comma).
 "evals/**" = ["RUF001", "RUF003"]
+"src/tenderlens/core/normalise.py" = ["RUF001", "RUF003"]
+"tests/unit/test_normalise.py" = ["RUF001", "RUF003", "E501"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Argument", "typer.Option"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -96,5 +101,5 @@ module = ["evals.*"]
 disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
-module = ["arabic_reshaper.*", "bidi.*", "reportlab.*"]
+module = ["arabic_reshaper.*", "bidi.*", "reportlab.*", "pytesseract.*"]
 ignore_missing_imports = true
