@@ -15,6 +15,7 @@ from tenderlens.core.models import (
     Page,
     PageFlag,
     PageSource,
+    RiskFlag,
     Section,
     Tender,
 )
@@ -112,6 +113,25 @@ def load_document(session: Session, document_id: str) -> Document | None:
             for s in sections
         ],
     )
+
+
+# ------------------------------------------------------------------ risks
+def save_risk(session: Session, risk: RiskFlag) -> None:
+    session.add(
+        RiskRow(
+            id=risk.id, tender_id=risk.tender_id, bid_id=risk.bid_id, status=risk.status.value,
+            payload=risk.model_dump(mode="json"),
+        )
+    )
+    session.flush()
+
+
+def list_risks(session: Session, tender_id: str, bid_id: str | None = None) -> list[RiskFlag]:
+    query = select(RiskRow).where(RiskRow.tender_id == tender_id)
+    if bid_id is not None:
+        query = query.where(RiskRow.bid_id == bid_id)
+    rows = session.exec(query.order_by(col(RiskRow.id)))
+    return [RiskFlag.model_validate(row.payload) for row in rows]
 
 
 # ------------------------------------------------------------------ tenders

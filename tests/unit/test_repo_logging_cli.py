@@ -12,6 +12,7 @@ from tenderlens.cli import app
 from tenderlens.config import Settings
 from tenderlens.core.errors import DataError
 from tenderlens.obs.logging import configure_logging, get_logger, log_context
+from tenderlens.pii.vault import canonical_key
 from tenderlens.store import audit, repo
 from tenderlens.store.db import (
     DocumentRow,
@@ -25,31 +26,45 @@ from tenderlens.store.db import (
 runner = CliRunner()
 
 
-def test_file_store_is_content_addressed_and_idempotent(settings: Settings) -> None:
-    sha1 = repo.store_file(settings, b"%PDF-1.7 hello")
-    sha2 = repo.store_file(settings, b"%PDF-1.7 hello")
+def _demo_pdf(root: Path) -> bytes:
+    return (root / "bids" / "bid_01.pdf").read_bytes()
+
+
+def test_file_store_is_content_addressed_and_idempotent(
+    settings: Settings, synthetic_demo: Path
+) -> None:
+    data = _demo_pdf(synthetic_demo)
+    sha1 = repo.store_file(settings, data)
+    sha2 = repo.store_file(settings, data)
     assert sha1 == sha2
-    assert repo.read_file(settings, sha1) == b"%PDF-1.7 hello"
+    assert repo.read_file(settings, sha1) == data
     assert len(list(settings.files_dir.rglob("*.pdf"))) == 1
     with pytest.raises(DataError):
         repo.read_file(settings, "0" * 64)
 
 
-def _tender_with_content(engine: Engine, settings: Settings) -> str:
+def _tender_with_content(engine: Engine, settings: Settings, root: Path) -> str:
+    truth = json.loads((root / "ground_truth.json").read_text(encoding="utf-8"))
+    email = next(i["value"] for i in truth["bids"]["bid_01"]["pii"] if i["type"] == "EMAIL")
     with session_scope(engine) as s:
         tender = repo.create_tender(s, "Demo")
-        sha = repo.store_file(settings, b"%PDF-1.7 data")
+        sha = repo.store_file(settings, _demo_pdf(root))
         s.add(
             DocumentRow(id="doc_1", tender_id=tender.id, role="BID", filename="a.pdf", sha256=sha)
         )
-        s.add(PiiVaultRow(tender_id=tender.id, entity_type="PERSON", token="<PERSON_1>", value="X"))
+        s.add(
+            PiiVaultRow(
+                tender_id=tender.id, entity_type="EMAIL", token="<EMAIL_1>",
+                key=canonical_key("EMAIL", email), value=email,
+            )
+        )
         return tender.id
 
 
 def test_purge_removes_content_but_keeps_valid_audit_chain(
-    engine: Engine, settings: Settings
+    engine: Engine, settings: Settings, synthetic_demo: Path
 ) -> None:
-    tid = _tender_with_content(engine, settings)
+    tid = _tender_with_content(engine, settings, synthetic_demo)
     with session_scope(engine) as s:
         assert repo.purge_tender(s, settings, tid) == 1
     with Session(engine) as s:
@@ -62,11 +77,13 @@ def test_purge_removes_content_but_keeps_valid_audit_chain(
     assert not list(settings.files_dir.rglob("*.pdf"))
 
 
-def test_purge_keeps_file_shared_with_another_tender(engine: Engine, settings: Settings) -> None:
-    first = _tender_with_content(engine, settings)
+def test_purge_keeps_file_shared_with_another_tender(
+    engine: Engine, settings: Settings, synthetic_demo: Path
+) -> None:
+    first = _tender_with_content(engine, settings, synthetic_demo)
     with session_scope(engine) as s:
         other = repo.create_tender(s, "Other")
-        sha = repo.store_file(settings, b"%PDF-1.7 data")
+        sha = repo.store_file(settings, _demo_pdf(synthetic_demo))
         s.add(DocumentRow(id="doc_2", tender_id=other.id, role="BID", filename="a.pdf", sha256=sha))
     with session_scope(engine) as s:
         assert repo.purge_tender(s, settings, first) == 0

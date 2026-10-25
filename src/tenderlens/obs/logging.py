@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import sys
 from collections.abc import Iterator
@@ -12,6 +13,25 @@ import structlog
 from structlog.contextvars import bound_contextvars
 
 CONTEXT_KEYS = ("run_id", "tender_id", "bid_id", "step", "attempt")
+
+
+class _StderrLogger(structlog.PrintLogger):
+    """Writes to whatever ``sys.stderr`` is *now* and never raises if it is closed.
+
+    ``PrintLogger`` binds the stream it is created with. A CLI runner (or any redirect) that later
+    closes that stream would make every later log call raise, and a logging failure must never
+    stop an evaluation.
+    """
+
+    def __init__(self, *_: Any) -> None:  # structlog passes the logger name; it is not needed
+        super().__init__(file=None)
+
+    def msg(self, message: str) -> None:
+        with contextlib.suppress(ValueError, OSError):
+            print(message, file=sys.stderr, flush=True)
+
+    log = debug = info = warn = warning = failure = err = error = fatal = critical = msg
+    exception = msg
 
 
 def configure_logging(level: str = "INFO") -> None:
@@ -25,7 +45,7 @@ def configure_logging(level: str = "INFO") -> None:
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(logging.getLevelName(level.upper())),
-        logger_factory=structlog.PrintLoggerFactory(file=sys.stderr),
+        logger_factory=_StderrLogger,
         cache_logger_on_first_use=False,
     )
 

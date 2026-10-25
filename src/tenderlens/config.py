@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     ocr_workers: int = 4
     tesseract_cmd: str = ""
     tessdata_dir: Path | None = None
+    pii_min_score: float = 0.5
+    pii_spacy_model: str = "en_core_web_sm"
+    pii_arabic_ratio: float = 0.3  # a line with this share of Arabic letters is analysed as Arabic
+    injection_min_font_pt: float = 3.0  # text smaller than this is treated as hidden
+    injection_fuzzy_threshold: float = 85.0  # rapidfuzz score for OCR-tolerant phrase matching
+    # weaker partial matches on OCR pages only: MEDIUM, "text too degraded to read, please look"
+    injection_review_threshold: float = 72.0
     heading_size_ratio: float = 1.15
     heading_max_chars: int = 100
 

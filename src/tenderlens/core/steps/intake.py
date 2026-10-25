@@ -31,6 +31,12 @@ from tenderlens.core.models import (
     Section,
 )
 from tenderlens.core.normalise import is_visual_arabic, normalise, visual_to_logical
+from tenderlens.core.verify.injection import (
+    InjectionHit,
+    apply_flags,
+    scan_document,
+    to_risk_flags,
+)
 from tenderlens.obs.logging import get_logger, log_context
 from tenderlens.ocr.base import OCREngine, OCRResult
 from tenderlens.store import audit, repo
@@ -61,6 +67,7 @@ class IntakeStats:
     low_confidence_pages: int
     mean_ocr_confidence: float | None
     sections: int
+    injection_hits: tuple[InjectionHit, ...] = ()
 
 
 def document_id(tender_id: str, role: DocumentRole, bid_id: str | None, sha256: str) -> str:
@@ -270,6 +277,12 @@ def extract_document(
             page_lines.append(lines)
 
         sections = build_sections(doc_id, page_lines, settings)
+    document = Document(
+        id=doc_id, tender_id=tender_id, bid_id=bid_id, role=role, filename=filename,
+        sha256=sha256, pages=pages, sections=sections,
+    )
+    hits = scan_document(document, data, settings)  # the scanner needs the PDF for hidden text
+    apply_flags(document, hits)
     ocr_pages = [p for p in pages if p.source is PageSource.OCR]
     stats = IntakeStats(
         pages=len(pages),
@@ -281,10 +294,7 @@ def extract_document(
             if ocr_pages else None
         ),
         sections=len(sections),
-    )
-    document = Document(
-        id=doc_id, tender_id=tender_id, bid_id=bid_id, role=role, filename=filename,
-        sha256=sha256, pages=pages, sections=sections,
+        injection_hits=tuple(hits),
     )
     return document, stats
 
@@ -361,4 +371,15 @@ def ingest_document(
          "mean_ocr_confidence": stats.mean_ocr_confidence, "sections": stats.sections,
          "ocr_engine": (ocr.name if ocr else "tesseract") if stats.ocr_pages else None},
     )
+    if stats.injection_hits:
+        # The vendor's text stays out of the audit payload; the risk rows hold the evidence.
+        audit.append_event(
+            session, tender_id, "injection_suspected",
+            {"document_id": doc_id, "bid_id": bid_id,
+             "hits": [{"page": h.page, "kind": h.kind, "rule": h.rule, "severity": h.severity.value}
+                      for h in stats.injection_hits]},
+        )
+        if bid_id is not None:
+            for risk in to_risk_flags(list(stats.injection_hits), tender_id, bid_id):
+                repo.save_risk(session, risk)
     return document, stats

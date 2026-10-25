@@ -11,6 +11,8 @@ from evals.synth.plan import DEMO_SET
 from sqlalchemy import Engine
 
 from tenderlens.config import Settings, get_settings
+from tenderlens.core.models import Document, DocumentRole
+from tenderlens.core.steps.intake import IntakeStats, extract_document
 from tenderlens.store.db import init_db, make_engine
 
 
@@ -61,3 +63,34 @@ def truth(synthetic_full: Path) -> dict[str, Any]:
         (synthetic_full / "ground_truth.json").read_text(encoding="utf-8")
     )
     return data
+
+
+def _extract_many(
+    root: Path, truth: dict[str, Any], bid_ids: list[str]
+) -> dict[str, tuple[Document, IntakeStats]]:
+    settings = Settings()
+    return {
+        bid_id: extract_document(
+            (root / truth["bids"][bid_id]["file"]).read_bytes(), f"{bid_id}.pdf",
+            DocumentRole.BID, "tnd_fixture", bid_id, settings,
+        )
+        for bid_id in bid_ids
+    }
+
+
+@pytest.fixture(scope="session")
+def digital_extractions(
+    synthetic_full: Path, truth: dict[str, Any]
+) -> dict[str, tuple[Document, IntakeStats]]:
+    """Intake output for every digital (text-layer) bid, computed once per test session."""
+    digital = [b for b, v in truth["bids"].items() if not v["scanned"]]
+    return _extract_many(synthetic_full, truth, digital)
+
+
+@pytest.fixture(scope="session")
+def scanned_extractions(
+    synthetic_full: Path, truth: dict[str, Any]
+) -> dict[str, tuple[Document, IntakeStats]]:
+    """Real-OCR intake output for three scans: demo bid C (Arabic), an English scan with a
+    visible injection, and an Arabic scan with a visible injection. About two minutes."""
+    return _extract_many(synthetic_full, truth, ["bid_03", "bid_24", "bid_39"])

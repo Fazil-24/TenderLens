@@ -31,6 +31,8 @@ dependencies = [
     "python-docx",
     "typer",
     "pyyaml",
+    # spaCy English model used by Presidio for PERSON detection (approved: small model).
+    "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
 ]
 
 [project.optional-dependencies]
@@ -69,6 +71,8 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 # Arabic text legitimately contains characters ruff flags as ambiguous (e.g. Arabic comma).
 "evals/**" = ["RUF001", "RUF003"]
 "src/tenderlens/core/normalise.py" = ["RUF001", "RUF003"]
+"src/tenderlens/pii/*.py" = ["RUF001", "RUF003"]
+"src/tenderlens/core/verify/injection.py" = ["RUF001", "RUF003"]
 "tests/unit/test_normalise.py" = ["RUF001", "RUF003", "E501"]
 
 [tool.ruff.lint.flake8-bugbear]

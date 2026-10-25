@@ -107,11 +107,13 @@ class PiiVaultRow(SQLModel, table=True):
     """Reversible pseudonymisation map, scoped to a tender. Local only; purged with the tender."""
 
     __tablename__ = "pii_vault"
+    __table_args__ = (UniqueConstraint("tender_id", "entity_type", "key", name="uq_vault_key"),)
     id: int | None = Field(default=None, primary_key=True)
     tender_id: str = Field(index=True, foreign_key="tenders.id")
     entity_type: str
     token: str
-    value: str
+    key: str  # canonical form: the same person/number gets the same token
+    value: str  # first surface form seen
 
 
 class MetricRow(SQLModel, table=True):
