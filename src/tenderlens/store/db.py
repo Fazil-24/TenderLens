@@ -116,6 +116,23 @@ class PiiVaultRow(SQLModel, table=True):
     value: str  # first surface form seen
 
 
+class LlmCacheRow(SQLModel, table=True):
+    """Valid LLM answers keyed by (prompt id, prompt version, model id, input hash)."""
+
+    __tablename__ = "llm_cache"
+    key: str = Field(primary_key=True)
+    tender_id: str = Field(index=True)  # who created it, so a purge can remove it
+    prompt_id: str
+    prompt_version: int
+    model_id: str
+    input_hash: str
+    output: str  # the validated result as JSON (tokenised content only)
+    provider: str  # who served it originally
+    input_tokens: int = 0
+    output_tokens: int = 0
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class MetricRow(SQLModel, table=True):
     __tablename__ = "metrics"
     id: int | None = Field(default=None, primary_key=True)

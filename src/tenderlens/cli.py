@@ -86,6 +86,31 @@ def ingest(
     )
 
 
+llm_app = typer.Typer(help="LLM layer commands.", no_args_is_help=True)
+app.add_typer(llm_app, name="llm")
+
+
+@llm_app.command("check")
+def llm_check(
+    file: Path = typer.Argument(
+        Path("data/synthetic/bids/bid_01.pdf"), exists=True, dir_okay=False,
+        help="A synthetic bid PDF (make data).",
+    ),
+    online: bool = typer.Option(
+        False, "--online/--offline",
+        help="--online sends the (tokenised) licence page to the configured provider.",
+    ),
+) -> None:
+    """End-to-end check: read the licence page of a bid through the full LLM stack."""
+    from tenderlens.llm.checks import run_licence_check
+
+    settings = get_settings().model_copy(update={"offline": not online})
+    try:
+        typer.echo(run_licence_check(settings, file))
+    except (DataError, FatalError) as exc:
+        _fail(exc)
+
+
 @app.command()
 def run(tender_id: str) -> None:
     """Run the evaluation pipeline for a tender."""

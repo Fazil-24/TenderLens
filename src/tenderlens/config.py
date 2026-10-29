@@ -4,14 +4,25 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="TENDERLENS_", env_file=".env", extra="ignore", frozen=True
+        env_prefix="TENDERLENS_", env_file=".env", extra="ignore", frozen=True,
+        populate_by_name=True,
     )
+
+    @field_validator(
+        "tessdata_dir", "google_api_key", "openai_api_key", "openai_base_url", mode="before"
+    )
+    @classmethod
+    def _empty_means_unset(cls, value: Any) -> Any:
+        """A copied `.env.example` leaves `NAME=` lines behind; an empty value means 'not set'."""
+        return None if isinstance(value, str) and not value.strip() else value
 
     # runtime
     offline: bool = True
@@ -50,19 +61,41 @@ class Settings(BaseSettings):
     # LLM reliability
     provider_chain: list[str] = ["gemini", "openai"]
     retry_max_attempts: int = 3
+    retry_initial_wait_s: float = 1.0
+    retry_max_wait_s: float = 20.0
     repair_max_attempts: int = 2
     llm_timeout_s: float = 60.0
+    llm_temperature: float = 0.0
+    llm_max_output_tokens: int = 4096
     breaker_failures: int = 3
     breaker_cooldown_s: float = 60.0
     cache_enabled: bool = True
+    # USD per 1M tokens (input, output) by model id, for the cost estimate. Empty = cost unknown.
+    model_prices: dict[str, tuple[float, float]] = {}
 
     # model names
-    gemini_model: str = "gemini-2.5-pro"
+    gemini_model: str = "gemini-2.5-flash"
     openai_model: str = "gpt-4o"
     ollama_model: str = "llama3.1"
 
+    # provider secrets and endpoints (read from the unprefixed names; masked when printed)
+    google_api_key: SecretStr | None = Field(default=None, validation_alias="GOOGLE_API_KEY")
+    openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
+    openai_base_url: str | None = Field(default=None, validation_alias="OPENAI_BASE_URL")
+    ollama_base_url: str = Field(
+        default="http://localhost:11434", validation_alias="OLLAMA_BASE_URL"
+    )
+
     # optional tracing
     langfuse_enabled: bool = False
+
+    @property
+    def resolved_tessdata_dir(self) -> Path | None:
+        """Explicit setting, else `<data_dir>/tessdata` if it exists, else the system default."""
+        if self.tessdata_dir is not None:
+            return self.tessdata_dir
+        local = self.data_dir / "tessdata"
+        return local if local.is_dir() else None
 
     @property
     def db_url(self) -> str:

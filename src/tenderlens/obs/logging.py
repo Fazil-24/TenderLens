@@ -36,6 +36,8 @@ class _StderrLogger(structlog.PrintLogger):
 
 def configure_logging(level: str = "INFO") -> None:
     logging.basicConfig(format="%(message)s", stream=sys.stderr, level=level.upper(), force=True)
+    for noisy in ("presidio-analyzer", "httpx", "httpcore", "google_genai", "openai"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)  # chatty at INFO, nothing we audit
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,

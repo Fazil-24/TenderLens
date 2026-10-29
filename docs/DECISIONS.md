@@ -201,6 +201,98 @@ values that are no longer an exact match are not measured and may still partly i
   (render mode 3) and zero-opacity text are not detected; instructions written in other languages
   or paraphrased are not caught by rules (the LLM prompt defence is the second layer).
 
+## ADR-018: Provider chain
+- LCEL as the spec says: each provider is a `RunnableLambda` wrapped with `.with_retry()` (only
+  `TransientError`, exponential backoff with jitter, `retry_max_attempts`), and the providers are
+  chained with `.with_fallbacks()` (only `ProviderError`). Retries are ours, not the SDKs': the SDK
+  clients are created with `max_retries=0`, so every attempt is counted and audited.
+- `classify_exception` maps SDK exceptions onto the taxonomy by type and status code: timeouts,
+  connection errors, 408/409/425/429 and 5xx are transient; 400/401/403/404, unknown errors and
+  **exhausted quota** (429 with "quota"/"billing" in the message) are provider errors, so a dead
+  key or an empty quota falls back at once instead of being retried. A transient error that
+  survives all retries becomes a `ProviderError` ("down after retries").
+- Per-call timeout: the call runs in a worker thread and is abandoned after `llm_timeout_s`
+  (also passed to the SDK). Circuit breaker per provider: `breaker_failures` consecutive
+  failures open it for `breaker_cooldown_s`, then one trial call decides. An answer that fails
+  validation still counts as a healthy provider.
+- Providers without credentials are skipped with a warning, so the default chain
+  `["gemini", "openai"]` works with only a Gemini key. No usable provider at all is a
+  `FatalError`. `TENDERLENS_OFFLINE=1` builds one deterministic offline provider.
+- Which provider and model served each call, plus every attempt, fallback and breaker skip, is
+  recorded in a `CallTrace` that the runner turns into audit events.
+- Observed live: `gemini-2.5-pro` returned `429 RESOURCE_EXHAUSTED` ("exceeded your current
+  quota") for this key; the stack classified it as a provider error, did not retry, found no
+  fallback and returned a `NEEDS_REVIEW` result with the reason. `gemini-2.5-flash` works, so it
+  is now the default model.
+
+## ADR-019: The runner: validate, repair, fail closed
+- Order: render prompt, PII guard, cache lookup, provider chain, parse to the schema, step
+  validators; on invalid output re-prompt with the specific errors and the previous answer, at
+  most `repair_max_attempts` (2) times. Exhausted: a `NEEDS_REVIEW` result carrying every error
+  (prefixed with the attempt) and the last answer, so the officer can see what the model said.
+- A provider outage never raises out of `run`: it returns `NEEDS_REVIEW` with the reason, so one
+  failing call cannot crash a bid or silently drop an item. Misconfiguration (`FatalError`) does
+  raise.
+- The PII guard (`vault.leaks`) runs on every rendered prompt **and on every repair message**.
+  A hit raises `PiiLeakError` (a `FatalError`) before anything is sent and audits the tokens, never
+  the values. Failing closed is deliberate: a leak means tokenisation has a bug.
+- Every call writes an audit event with prompt id and version, provider, model, input and output
+  hashes, latency, tokens, attempt, cache hit; plus `llm_retry`, `llm_fallback`, `breaker_skip`,
+  `validation_failure`, `repair_exhausted`, `llm_failed`. Vendor text and model output are hashed,
+  not stored. Metrics for the run-health panel: latency, tokens, cost, retries, fallbacks, repairs,
+  cache hits, needs-review.
+- Cost is estimated from `model_prices` (USD per 1M tokens by model id). It is empty by default:
+  prices change, and I cannot verify them from here, so unpriced models report 0 rather than a
+  guess.
+
+## ADR-020: Response cache
+Key `(prompt_id, prompt_version, model_id, sha256(input))` as in the spec, where `model_id` is
+the chain's primary model (a fallback answer is stored under it, with the provider that served
+it). The input hash covers the rendered messages. Only answers that passed validation are cached,
+so a cached answer is always a good one; a row that no longer fits the schema is ignored. Rows
+carry their tender so a purge removes them. A hit is audited with `cache_hit` true. On by
+default (`TENDERLENS_CACHE_ENABLED`); the eval runner turns it off unless `--use-cache`.
+
+## ADR-021: Prompts
+Markdown files in `llm/prompts/` with an `id` and `version` header and `## system` / `## human`
+sections; variables are `{{name}}`. Callers classify each variable as trusted or untrusted:
+untrusted values (document text) are wrapped in a delimited data block (ADR-017) and may only
+appear in the human message; the system message then gets the untrusted-data notice automatically.
+Rendering is strict: missing, unexpected or doubly classified variables are errors.
+`prompts/manifest.json` records each prompt's version and hash (computed on LF-normalised text);
+a test fails if a prompt changes without a version bump, or a bump is not recorded
+(`python -m tenderlens.llm.prompting --update`).
+
+## ADR-022: Offline model, and a real health-check task
+`OfflineChatModel` answers each output schema with a registered rule-based responder
+(`register_offline_responder`), so the pipeline runs with no network or keys; an unregistered
+schema is a `FatalError`, not a silent default. `ScriptedChatModel` plays a script and drives the
+retry, fallback and repair tests. The first prompt, `licence_check`, is a small real task (read
+the trade-licence page: number, expiry date, verbatim quote) used by `tenderlens llm check`; its
+offline responder uses regular expressions and matches the ground truth on English and Arabic
+bids. Live, `gemini-2.5-flash` answered correctly for an English and an Arabic digital bid
+(about 2 to 4 seconds), and accepted a strict (`extra="forbid"`, `Literal`, `Field(ge=...)`)
+schema, which phase 5's domain models need. Only tokenised, fictional page text was sent.
+
+## Deviations from the spec (phase 4)
+- **New files not in the spec's layout:** `llm/fake.py` (offline and scripted models),
+  `llm/prompting.py` (prompt loader and manifest; the spec's `llm/prompts/` holds the files),
+  `llm/healthcheck.py` and `llm/checks.py` (the `licence_check` task and `tenderlens llm check`).
+- **New CLI command:** `tenderlens llm check [FILE] --online/--offline`. It is the live smoke test,
+  kept out of pytest because a test that needs an API key can only pass by being skipped on
+  machines without one.
+- **Config:** `gemini_model` default changed to `gemini-2.5-flash` (the `.env` you copied still
+  pins `gemini-2.5-pro`, which hits the quota error above). Provider secrets are read from the
+  unprefixed names (`GOOGLE_API_KEY`, ...) as `SecretStr`, masked in output and in the run
+  snapshot. An empty value in a copied `.env.example` now means "unset" (it silently broke the
+  Tesseract data folder before), and the data folder falls back to `<data_dir>/tessdata`.
+- **`langfuse` is optional and not installed:** the hook exists (`obs/tracing.callbacks`) and fails
+  clearly if enabled without the package; it is untested against a real Langfuse server.
+- **No pytest test calls a real provider.** Provider behaviour is tested with real SDK exception
+  objects (openai, google-genai, httpx) and scripted models; the live path is `llm check`.
+- **Scripted model answers in tests** use real values from the committed ground truth, not
+  invented ones.
+
 ## Deviations from the spec (phase 3)
 - **New files not in the spec's layout:** `pii/names.py` (gazetteer) and `pii/detector.py`
   (Presidio engines, per-language routing). The PII vault key column and `injection_*`/`pii_*`

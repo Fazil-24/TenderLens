@@ -24,6 +24,7 @@ from tenderlens.store.db import (
     CriteriaSetRow,
     DocumentRow,
     FindingRow,
+    LlmCacheRow,
     MetricRow,
     OverrideRow,
     PageRow,
@@ -177,6 +178,7 @@ def purge_tender(session: Session, settings: Settings, tender_id: str) -> int:
     session.exec(delete(OverrideRow).where(col(OverrideRow.tender_id) == tender_id))
     session.exec(delete(RunRow).where(col(RunRow.tender_id) == tender_id))
     session.exec(delete(MetricRow).where(col(MetricRow.tender_id) == tender_id))
+    session.exec(delete(LlmCacheRow).where(col(LlmCacheRow.tender_id) == tender_id))
     session.flush()
 
     removed = 0

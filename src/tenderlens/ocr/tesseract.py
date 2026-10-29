@@ -88,10 +88,11 @@ class TesseractEngine:
         self._binarise = settings.ocr_binarise
         self._config = f"--psm {settings.ocr_psm}"
         pytesseract.pytesseract.tesseract_cmd = find_tesseract(settings.tesseract_cmd)
-        if settings.tessdata_dir is not None:
+        tessdata = settings.resolved_tessdata_dir
+        if tessdata is not None:
             # pytesseract keeps quotes in `--tessdata-dir "..."` literally on Windows, so the
             # data folder is passed the portable way: through the environment.
-            os.environ["TESSDATA_PREFIX"] = str(Path(settings.tessdata_dir).resolve())
+            os.environ["TESSDATA_PREFIX"] = str(Path(tessdata).resolve())
         self._checked = False
 
     def _check_languages(self) -> None:

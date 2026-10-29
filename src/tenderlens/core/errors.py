@@ -37,3 +37,11 @@ class DataError(TenderLensError):
 
 class FatalError(TenderLensError):
     """Misconfiguration, database unavailable. Handling: stop the run, log, surface to the user."""
+
+
+class PiiLeakError(FatalError):
+    """A prompt still contained a value from the PII vault. Nothing was sent; the run stops.
+
+    Failing closed is deliberate: a leak means tokenisation has a bug, and sending would make it
+    irreversible.
+    """
