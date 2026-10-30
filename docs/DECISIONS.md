@@ -367,6 +367,77 @@ three bids (A clean, B ICV in an appendix, C Arabic scan), tokenised synthetic t
   1.0 and auto-accepted. That is how the two routing rules above were found.
 - About 264 s and 47k input tokens for three bids at 8 calls per minute.
 
+## ADR-032: Aggregation is plain code and never orders bids
+`core/aggregate.py` holds every calculation: the weighted total (`score / max_score * weight`, out
+of the sum of the RFP weights), median-based price statistics and the price-schedule arithmetic
+(line total = quantity x unit price; stated total = sum of the lines; tolerance 0.5 of a currency
+unit). The model never calculates. A criterion without a valid score adds 0 and is **listed** as
+missing, and scores still waiting for review are listed as pending, so a total is never presented
+as settled when it is not (the memo's status column says which). Totals include every valid
+score, pending or not; whether a total should wait for full review is a policy for the committee,
+so it is shown, not hidden. No function sorts or compares bids; the memo lists them by bid id.
+
+## ADR-033: Risk reviewer (spec §6.9)
+Rule risks come from code applied to facts the model only *reads*. The `bid_facts` prompt copies
+the price table (description, quantity, unit price, line total, stated total) and the dates of the
+trade licence, ICV certificate and bid bond; code then checks the dates against the RFP deadline,
+recomputes the arithmetic and compares the total with the median of all bids (outlier at > 40%,
+`price_deviation_pct`). Because a mis-read figure would create a false arithmetic risk, the facts
+are validated before use and sent back for repair if wrong: every number must be printed on the
+price page, the stated total must be the number next to the quoted total line (a figure that
+merely appears somewhere on the page is not enough; found with a scripted test where `1` passed
+as a total), and every quote must verify. Facts that stay invalid leave a visible gap ("price and
+date extraction: ...") and no risk is invented from them.
+- Rule risks are auto-accepted only on verified **text-layer** evidence; evidence on an OCR page, a
+  low-confidence page or an injection page sends them to review. A missing-mandatory risk copies
+  the status of the compliance finding it comes from.
+- Contradiction and vague-commitment risks (the model's judgment) are always `NEEDS_REVIEW`, need
+  verified quotes (a contradiction needs quotes from two places) and are checked for award
+  language. Injection risks are created at intake and are not touched.
+- The step runs after all bids' compliance and scoring (price statistics need every bid). One
+  bid's risk failure marks that bid `PARTIAL` and is recorded; nothing is dropped silently.
+- `replace_risks` replaces a bid's risks on a re-run but keeps injection risks and any risk an
+  officer approved or overrode.
+
+## ADR-034: Award-language guard (spec §6.10)
+`core/verify/award.py` matches English and Arabic recommendation, winner, "should be awarded /
+selected / rejected", "best / preferred ... bid", ranking and "better than ..." phrases. It is
+applied three times: as a validator on the model's risk descriptions and memo text (a hit is a
+repair message), on the assembled memo as a last line of defence (offending text is replaced by a
+marker and listed in the memo), and the template fallback is written by code from numbers. It is
+deliberately broad: a false alarm costs one repair, a missed recommendation costs the principle
+that the committee decides. It is checked against every non-injected page of the generated bids
+(no hits). The Arabic "we propose" (`نقترح`) was removed from the list after that check found it in
+a bid's own technical proposal; the guard applies to what the system writes, not to what bids say.
+
+## ADR-035: The memo (spec §6.10, §9)
+`tenderlens report <tender>` builds the memo from the stored findings, risks and the latest run
+(its run id goes in the `.docx` footer and the audit trail). Tables are assembled by code in
+bid-id order: mandatory results (`*` = needs review), weighted scores with the status of each
+total, prices with the deviation from the median, risks, and every item still needing a human.
+The model writes only a short summary and one note per bid, from counts the software calculated;
+if it cannot produce clean text after repair, a summary written by code is used and the memo says
+so. The offline stand-in is not asked to write prose (the summary is the template). Memo
+generation is on demand, not part of `run`, because the officer reviews findings between the two.
+PII tokens are restored in the `.docx` only (an authorised local document); the stored memo and
+everything sent to a model stay tokenised. The fixed notice and the decision line state that
+award decisions rest with the committee.
+
+## Deviations from the spec (phase 6)
+- **New files not in the spec's layout:** `core/verify/award.py` (spec lists the guard under the
+  memo step; it lives with the other verifiers), `core/aggregate.py` is as specified.
+- **Two extra prompts** (`bid_facts`, `risk_review`) besides `memo_summary`; the spec names the
+  risk reviewer and memo drafter but not a separate fact-reading prompt (ADR-033).
+- **Domain model change:** `RiskFlag.review_reasons` added (a risk can wait for review for the
+  same reasons a finding can).
+- **Memo is generated by `report`, not inside `run`** (ADR-035).
+- **Totals include pending scores** (ADR-032); not asked, so the stricter alternative stays open.
+- **`run` now also performs the risk step**; `PROMPTS_USED`, call counts in the existing pipeline
+  test and the stored run payload (`prices`) changed accordingly.
+- **Test inputs:** the award-guard test sentences are short phrases typed in the test (they must
+  contain the banned words, which the generator's bids never do). Everything else derives from the
+  generator or its ground truth (the false-positive test runs the guard over every generated page).
+
 ## Deviations from the spec (phase 5)
 - **New files not in the spec's layout:** `core/retrieval.py`, `core/routing.py`,
   `core/steps/schemas.py` (what the LLM returns) and `core/steps/offline.py`.

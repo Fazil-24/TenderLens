@@ -21,6 +21,7 @@ from tenderlens.core.models import (
     PageFlag,
     PageSource,
     RiskFlag,
+    RiskType,
     RunRecord,
     ScoreFinding,
     Section,
@@ -258,6 +259,31 @@ def save_risk(session: Session, risk: RiskFlag) -> None:
         )
     )
     session.flush()
+
+
+def replace_risks(
+    session: Session, tender_id: str, bid_id: str, risks: Sequence[RiskFlag]
+) -> None:
+    """Store a bid's risks from a new run.
+
+    Injection risks come from intake and stay; risks an officer approved or overrode stay and are
+    not re-created. Everything else the risk reviewer produced is replaced.
+    """
+    rows = session.exec(
+        select(RiskRow).where(col(RiskRow.tender_id) == tender_id, col(RiskRow.bid_id) == bid_id)
+    ).all()
+    kept: set[tuple[str, str]] = set()
+    for row in rows:
+        risk_type = str(row.payload.get("type"))
+        if risk_type == RiskType.SUSPECTED_INJECTION.value or row.status in _REVIEWED:
+            kept.add((risk_type, str(row.payload.get("description"))))
+        else:
+            session.delete(row)
+    session.flush()
+    for risk in risks:
+        if risk.type is RiskType.SUSPECTED_INJECTION or (risk.type.value, risk.description) in kept:
+            continue
+        save_risk(session, risk)
 
 
 def list_risks(session: Session, tender_id: str, bid_id: str | None = None) -> list[RiskFlag]:

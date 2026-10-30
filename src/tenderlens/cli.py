@@ -165,9 +165,40 @@ def run(
 
 
 @app.command()
-def report(tender_id: str) -> None:
-    """Export the evaluation memo for a tender."""
-    _not_implemented("report", 6)
+def report(
+    tender_id: str,
+    out: Path = typer.Option(
+        None, "--out", "-o",
+        help="Where to write the .docx (default: <data dir>/memo_<tender>.docx).",
+    ),
+    online: bool | None = typer.Option(
+        None, "--online/--offline",
+        help="--online lets the configured provider write the summary; default: .env setting.",
+    ),
+) -> None:
+    """Export the evaluation memo (.docx) for a tender: no ranking, no recommendation."""
+    from tenderlens.core.steps.memo import export_memo, generate_memo
+
+    settings = get_settings()
+    if online is not None:
+        settings = settings.model_copy(update={"offline": not online})
+    try:
+        engine = make_engine(settings)
+        init_db(engine)
+        with session_scope(engine) as session:
+            result = generate_memo(session, settings, tender_id)
+            target = out or settings.data_dir / f"memo_{tender_id}.docx"
+            path = export_memo(session, settings, result.memo, target)
+    except (DataError, FatalError) as exc:
+        _fail(exc)
+    memo = result.memo
+    typer.echo(
+        f"memo for run {memo.run_id}: {len(memo.compliance)} bids, {len(memo.risks)} risks, "
+        f"{len(memo.review_items)} items need review; summary by {memo.summary_source.lower()}"
+    )
+    for note in memo.guard_notes:
+        typer.echo(f"  guard: {note}")
+    typer.echo(f"written: {path}")
 
 
 @app.command("eval")

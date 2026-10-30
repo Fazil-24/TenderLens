@@ -109,6 +109,6 @@ def test_scan_findings_that_cite_unreadable_pages_or_say_not_found_are_reviewed(
 
 def test_the_run_record_counts_the_work(demo: Any) -> None:
     counters = demo.summary.counters
-    assert counters["calls"] == 1 + 3 * 11 + counters["whole_bid_searches"]
+    assert counters["calls"] == 1 + 3 * 13 + counters["whole_bid_searches"]
     assert demo.summary.record.timings_s["total"] > 0
     assert set(demo.summary.record.timings_s) >= {"criteria", "A", "B", "C", "total"}

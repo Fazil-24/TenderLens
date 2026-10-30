@@ -203,6 +203,7 @@ class RiskFlag(_Model):
     evidence: list[Evidence] = Field(default_factory=list)
     source: RiskSource
     status: FindingStatus = FindingStatus.NEEDS_REVIEW
+    review_reasons: list[str] = Field(default_factory=list)
 
 
 class Override(_Model):

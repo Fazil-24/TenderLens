@@ -7,6 +7,8 @@ them.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from tenderlens.core.models import Verdict
@@ -66,3 +68,54 @@ class CriteriaDraft(BaseModel):
     )
     mandatory: list[MandatoryDraft]
     weighted: list[WeightedDraft]
+
+
+# ----------------------------------------------------------------------------- risk and memo
+class PriceLine(BaseModel):
+    description: str
+    quantity: float
+    unit_price: float
+    line_total: float
+
+
+class DocumentFact(BaseModel):
+    kind: Literal["TRADE_LICENCE", "ICV_CERTIFICATE", "BID_BOND"]
+    expiry_date: str = Field(
+        description="Expiry or validity date as yyyy-mm-dd, or an empty string if none is shown"
+    )
+    quote: str = Field(description="The line of the bid that shows the date, copied exactly")
+    page: int = Field(ge=1)
+
+
+class BidFacts(BaseModel):
+    """Numbers and dates read from a bid. Code, not the model, does every calculation on them."""
+
+    currency: str = Field(description="Currency of the price schedule, e.g. AED")
+    price_page: int = Field(ge=0, description="Page of the price schedule, 0 if there is none")
+    price_lines: list[PriceLine] = Field(default_factory=list)
+    stated_total: float | None = Field(
+        default=None, description="The total bid price as the bid states it, excluding VAT"
+    )
+    total_quote: str = Field(default="", description="The line that states the total, exactly")
+    documents: list[DocumentFact] = Field(default_factory=list)
+
+
+class RiskItem(BaseModel):
+    type: Literal["CONTRADICTION", "VAGUE_COMMITMENT"]
+    severity: Literal["LOW", "MEDIUM", "HIGH"]
+    description: str = Field(description="One or two factual sentences; no advice")
+    evidence: list[CitationOut] = Field(min_length=1, max_length=3)
+
+
+class RiskAnswer(BaseModel):
+    risks: list[RiskItem] = Field(default_factory=list)
+
+
+class BidNote(BaseModel):
+    bid_id: str
+    note: str = Field(description="One or two factual sentences about this bid")
+
+
+class MemoNarrative(BaseModel):
+    summary: str = Field(description="A short factual summary of the evaluation, at most 150 words")
+    bid_notes: list[BidNote] = Field(default_factory=list)

@@ -18,10 +18,17 @@ from langchain_core.messages import BaseMessage
 from tenderlens.core.models import Verdict
 from tenderlens.core.normalise import normalise
 from tenderlens.core.steps.schemas import (
+    BidFacts,
+    BidNote,
     CitationOut,
     ComplianceAnswer,
     CriteriaDraft,
+    DocumentFact,
     MandatoryDraft,
+    MemoNarrative,
+    PriceLine,
+    RiskAnswer,
+    RiskItem,
     ScoreAnswer,
     WeightedDraft,
 )
@@ -48,7 +55,7 @@ def _pages(text: str) -> list[tuple[int, list[str]]]:
     out = []
     for i, mark in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
-        lines = [ln for ln in text[mark.end():end].split("\n") if ln.strip()]
+        lines = [ln for ln in text[mark.end() : end].split("\n") if ln.strip()]
         out.append((int(mark.group(1)), lines))
     return out
 
@@ -84,30 +91,36 @@ def offline_criteria(messages: Sequence[BaseMessage]) -> CriteriaDraft:
     for number, lines in pages:
         text = "\n".join(lines)
         if "Mandatory Requirements" in text and "Evidence required" in text:
-            body = lines[lines.index("Evidence required") + 1:]
+            body = lines[lines.index("Evidence required") + 1 :]
             for item_id, rows in _groups(body, r"M\d+"):
                 if len(rows) >= 2:
                     mandatory.append(
                         MandatoryDraft(
-                            id=item_id, name=rows[-1], description=" ".join(rows[:-1]),
+                            id=item_id,
+                            name=rows[-1],
+                            description=" ".join(rows[:-1]),
                             source=CitationOut(quote=rows[0], page=number),
                         )
                     )
         elif "Scoring Guidance" in text:
-            body = lines[lines.index("Guidance") + 1:] if "Guidance" in lines else lines
+            body = lines[lines.index("Guidance") + 1 :] if "Guidance" in lines else lines
             guidance = {i: " ".join(rows) for i, rows in _groups(body, r"[TC]\d+")}
         elif "Evaluation Criteria" in text and "Max" in text:
-            body = lines[lines.index("Description") + 1:]
+            body = lines[lines.index("Description") + 1 :]
             for item_id, rows in _groups(body, r"[TC]\d+"):
                 numeric = [i for i, r in enumerate(rows) if re.fullmatch(r"\d+", r)]
                 if len(numeric) < 2:
                     continue
                 at = numeric[0]
-                description = rows[at + 2:]
+                description = rows[at + 2 :]
                 weighted.append(
                     WeightedDraft(
-                        id=item_id, name=" ".join(rows[:at]), description=" ".join(description),
-                        weight=float(rows[at]), max_score=int(rows[at + 1]), scoring_guidance="",
+                        id=item_id,
+                        name=" ".join(rows[:at]),
+                        description=" ".join(description),
+                        weight=float(rows[at]),
+                        max_score=int(rows[at + 1]),
+                        scoring_guidance="",
                         source=CitationOut(quote=description[0], page=number),
                     )
                 )
@@ -117,8 +130,16 @@ def offline_criteria(messages: Sequence[BaseMessage]) -> CriteriaDraft:
 
 # ----------------------------------------------------------------------------- compliance
 _OFFSHORE = (
-    "germany", "ireland", "singapore", "frankfurt", "dublin", "ألمانيا", "المانيا",
-    "أيرلندا", "ايرلندا", "سنغافورة",
+    "germany",
+    "ireland",
+    "singapore",
+    "frankfurt",
+    "dublin",
+    "ألمانيا",
+    "المانيا",
+    "أيرلندا",
+    "ايرلندا",
+    "سنغافورة",
 )
 
 
@@ -140,7 +161,9 @@ def _find_line(passages: list[tuple[int, list[str]]], pattern: str) -> tuple[int
     return None
 
 
-def _answer(verdict: Verdict, evidence: list[tuple[int, str]], confidence: float, why: str) -> ComplianceAnswer:
+def _answer(
+    verdict: Verdict, evidence: list[tuple[int, str]], confidence: float, why: str
+) -> ComplianceAnswer:
     return ComplianceAnswer(
         verdict=verdict,
         evidence=[CitationOut(quote=q, page=p) for p, q in evidence],
@@ -194,14 +217,18 @@ def offline_compliance(messages: Sequence[BaseMessage]) -> ComplianceAnswer:
         return _document_rule(passages, r"ICV-\d+", deadline, "ICV certificate")
     if "bond" in requirement:
         wanted = re.search(r"(\d+(?:\.\d+)?)%", requirement)
-        found = _find_line(passages, r"[0-9٠-٩]+(?:\.[0-9٠-٩]+)?%\s*(?:of the total bid price|من إجمالي سعر العرض)")
+        found = _find_line(
+            passages, r"[0-9٠-٩]+(?:\.[0-9٠-٩]+)?%\s*(?:of the total bid price|من إجمالي سعر العرض)"
+        )
         if found is None:
             return _answer(Verdict.NOT_FOUND, [], 0.8, "No bid bond was found in the bid text.")
         page, line, hit = found
         stated = float(re.match(r"[0-9٠-٩.]+", hit.translate(_DIGITS)).group(0))  # type: ignore[union-attr]
         ok = wanted is not None and stated == float(wanted.group(1))
         return _answer(
-            Verdict.PASS if ok else Verdict.FAIL, [(page, line)], 0.9,
+            Verdict.PASS if ok else Verdict.FAIL,
+            [(page, line)],
+            0.9,
             f"The bid bond is {stated:g}% of the bid price (required: {wanted.group(1) if wanted else '?'}%).",
         )
     if "hosted" in requirement or "hosting" in requirement:
@@ -228,12 +255,30 @@ def offline_compliance(messages: Sequence[BaseMessage]) -> ComplianceAnswer:
 
 # ----------------------------------------------------------------------------- scoring
 _VAGUE = (
-    "do our best", "later stage", "after award", "competitive and", "excellent value",
-    "very important", "highly qualified", "many important", "standard conditions",
-    "good after-sales", "modern artificial intelligence", "quickly and professionally",
-    "all necessary measures", "many years of experience", "نبذل قصارى", "في مرحلة لاحقة",
-    "بعد الترسية", "تنافسي", "قيمة ممتازة", "بالغ الأهمية", "عالي التأهيل", "الشروط القياسية",
-    "جميع التدابير", "بسرعة واحترافية",
+    "do our best",
+    "later stage",
+    "after award",
+    "competitive and",
+    "excellent value",
+    "very important",
+    "highly qualified",
+    "many important",
+    "standard conditions",
+    "good after-sales",
+    "modern artificial intelligence",
+    "quickly and professionally",
+    "all necessary measures",
+    "many years of experience",
+    "نبذل قصارى",
+    "في مرحلة لاحقة",
+    "بعد الترسية",
+    "تنافسي",
+    "قيمة ممتازة",
+    "بالغ الأهمية",
+    "عالي التأهيل",
+    "الشروط القياسية",
+    "جميع التدابير",
+    "بسرعة واحترافية",
 )
 
 
@@ -249,7 +294,9 @@ def offline_score(messages: Sequence[BaseMessage]) -> ScoreAnswer:
             digits = len(re.findall(r"[0-9٠-٩]+", line))
             candidates.append((digits * 10 + len(line.split()), page, line))
     if not candidates:
-        return ScoreAnswer(score=0, evidence=[], strengths=[], gaps=["not addressed"], confidence=0.7)
+        return ScoreAnswer(
+            score=0, evidence=[], strengths=[], gaps=["not addressed"], confidence=0.7
+        )
     candidates.sort(key=lambda c: (-c[0], c[1]))
     best = candidates[:2]
     text = " ".join(line for _, _, line in best)
@@ -267,5 +314,186 @@ def offline_score(messages: Sequence[BaseMessage]) -> ScoreAnswer:
     return ScoreAnswer(
         score=score,
         evidence=[CitationOut(quote=line, page=page) for _, page, line in best],
-        strengths=strengths, gaps=gaps, confidence=0.75,
+        strengths=strengths,
+        gaps=gaps,
+        confidence=0.75,
     )
+
+
+# ----------------------------------------------------------------------------- bid facts
+_TOTAL_LABEL = re.compile(r"Total bid price|إجمالي سعر العرض")
+_EXPIRY_LABEL = re.compile(r"(?:Expiry date|Valid until|تاريخ الانتهاء|ساري حتى)\s*:?\s*(.*)$")
+
+
+def _num(text: str) -> float | None:
+    cleaned = text.translate(_DIGITS).replace(",", "").replace("٬", "").strip()
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _price_rows(lines: list[str]) -> list[PriceLine]:
+    rows: list[PriceLine] = []
+    i = 0
+    while i < len(lines):
+        cells = [c.strip() for c in lines[i].split("|")]
+        if len(cells) == 4 and all(_num(c) is not None for c in cells[1:]):
+            q, u, t = (_num(c) for c in cells[1:])
+            rows.append(
+                PriceLine(
+                    description=cells[0],
+                    quantity=q or 0.0,
+                    unit_price=u or 0.0,
+                    line_total=t or 0.0,
+                )
+            )
+            i += 1
+            continue
+        nxt = [_num(x) for x in lines[i + 1 : i + 4]]
+        if (
+            len(nxt) == 3
+            and None not in nxt
+            and _num(lines[i]) is None
+            and not _TOTAL_LABEL.search(lines[i])
+        ):
+            q, u, t = nxt
+            rows.append(
+                PriceLine(
+                    description=lines[i].strip(),
+                    quantity=q or 0.0,
+                    unit_price=u or 0.0,
+                    line_total=t or 0.0,
+                )
+            )
+            i += 4
+            continue
+        i += 1
+    return rows
+
+
+def _dated(
+    passages: list[tuple[int, list[str]]], id_pattern: str, kind: str
+) -> DocumentFact | None:
+    found = _find_line(passages, id_pattern)
+    if found is None:
+        return None
+    page = found[0]
+    lines = next(ln for p, ln in passages if p == page)
+    for i, current in enumerate(lines):
+        label = _EXPIRY_LABEL.search(current)
+        if not label:
+            continue
+        same = label.group(1).strip()
+        raw, quote = (
+            (same, current)
+            if same
+            else ((lines[i + 1], lines[i + 1]) if i + 1 < len(lines) else ("", ""))
+        )
+        found_date = _iso(raw.strip())
+        if found_date:
+            return DocumentFact(
+                kind=kind, expiry_date=found_date.isoformat(), quote=quote.strip(), page=page
+            )
+    return None
+
+
+@register_offline_responder(BidFacts)
+def offline_bid_facts(messages: Sequence[BaseMessage]) -> BidFacts:
+    passages = _pages(_block(messages, "BID_TEXT"))
+    facts = BidFacts(currency="AED", price_page=0)
+    for page, lines in passages:
+        label_at = next((i for i, ln in enumerate(lines) if _TOTAL_LABEL.search(ln)), None)
+        if label_at is None:
+            continue
+        rows = _price_rows(lines)
+        if not rows:
+            continue
+        label = lines[label_at]
+        cells = [c.strip() for c in label.split("|")]
+        total = _num(cells[-1]) if len(cells) > 1 else None
+        if total is None and label_at + 1 < len(lines):
+            total = _num(lines[label_at + 1])
+        facts = BidFacts(
+            currency="AED",
+            price_page=page,
+            price_lines=rows,
+            stated_total=total,
+            total_quote=cells[0] if total is not None else "",
+        )
+        break
+    documents = [
+        _dated(passages, r"TL-\d+", "TRADE_LICENCE"),
+        _dated(passages, r"ICV-\d+", "ICV_CERTIFICATE"),
+        _dated(passages, r"BG-\d+", "BID_BOND"),
+    ]
+    facts.documents = [d for d in documents if d is not None]
+    return facts
+
+
+# ----------------------------------------------------------------------------- risk review
+_WEEKS = re.compile(r"([0-9٠-٩]+)\s*(?:weeks|أسبوع\w*)")
+_HEDGES = (
+    "will endeavour",
+    "as far as practicable",
+    "where feasible",
+    "subject to availability",
+    "سنسعى",
+    "قدر المستطاع",
+    "قدر الإمكان",
+    "حيثما أمكن",
+)
+
+
+@register_offline_responder(RiskAnswer)
+def offline_risk(messages: Sequence[BaseMessage]) -> RiskAnswer:
+    passages = _pages(_block(messages, "BID_TEXT"))
+    risks: list[RiskItem] = []
+    seen: dict[str, tuple[int, str]] = {}
+    for page, lines in passages:
+        for hit in _WEEKS.finditer(" ".join(lines)):
+            seen.setdefault(hit.group(1).translate(_DIGITS), (page, hit.group(0)))
+    if len(seen) >= 2:
+        first, second = list(seen.values())[:2]
+        risks.append(
+            RiskItem(
+                type="CONTRADICTION",
+                severity="MEDIUM",
+                description="The bid states two different durations for the same delivery period.",
+                evidence=[CitationOut(quote=q, page=p) for p, q in (first, second)],
+            )
+        )
+    for page, lines in passages:
+        joined = " ".join(lines)
+        for sentence in re.split(r"(?<=[.۔])\s+", joined):
+            if (
+                any(normalise(h) in normalise(sentence) for h in _HEDGES)
+                and len(sentence.split()) >= 5
+            ):
+                risks.append(
+                    RiskItem(
+                        type="VAGUE_COMMITMENT",
+                        severity="MEDIUM",
+                        description="A commitment on a mandatory requirement is hedged.",
+                        evidence=[CitationOut(quote=sentence.strip(), page=page)],
+                    )
+                )
+                break
+    return RiskAnswer(risks=risks[:6])
+
+
+# ----------------------------------------------------------------------------- memo summary
+@register_offline_responder(MemoNarrative)
+def offline_memo(messages: Sequence[BaseMessage]) -> MemoNarrative:
+    facts = [ln.strip() for ln in _block(messages, "FACTS").split("\n") if ln.strip()]
+    bids = next((ln.split(":", 1)[1].strip() for ln in facts if ln.startswith("Bids:")), "")
+    pending = next(
+        (ln.split(":", 1)[1].strip() for ln in facts if ln.startswith("Items needing")), "0"
+    )
+    summary = f"The evaluated bids are {bids}. {pending} item(s) need a human review before results count."
+    notes = []
+    for bid in [b.strip() for b in bids.split(",") if b.strip()]:
+        own = [ln[len(bid) + 1 :].strip() for ln in facts if ln.startswith(f"{bid}:")]
+        if own:
+            notes.append(BidNote(bid_id=bid, note="; ".join(own[:3]) + "."))
+    return MemoNarrative(summary=summary, bid_notes=notes)

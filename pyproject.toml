@@ -77,6 +77,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 # The glossary is a table of bilingual word lists; one tuple per line reads best.
 "src/tenderlens/core/retrieval.py" = ["RUF001", "RUF003", "E501"]
 "src/tenderlens/core/steps/offline.py" = ["RUF001", "RUF003", "E501"]
+"src/tenderlens/core/verify/award.py" = ["RUF001", "RUF003", "E501"]
 "tests/unit/test_normalise.py" = ["RUF001", "RUF003", "E501"]
 "tests/unit/test_citations.py" = ["RUF001", "RUF003"]
 # Dense assertions over long finding payloads read better unwrapped.
@@ -85,6 +86,9 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 "tests/unit/test_cli_run.py" = ["E501"]
 "tests/unit/test_routing.py" = ["E501"]
 "tests/integration/test_pipeline_demo.py" = ["E501"]
+"tests/integration/test_risk_memo.py" = ["E501"]
+"tests/unit/test_aggregate_award.py" = ["E501", "RUF001", "RUF003"]
+"tests/unit/test_risk_memo_steps.py" = ["E501", "RUF001", "RUF003"]
 "tests/unit/test_retrieval.py" = ["RUF001", "RUF003"]
 
 [tool.ruff.lint.flake8-bugbear]

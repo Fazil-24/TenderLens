@@ -14,6 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from langchain_core.runnables import RunnableLambda, RunnableParallel
@@ -21,6 +22,7 @@ from sqlmodel import Session
 
 import tenderlens.core.steps.offline  # noqa: F401 - registers the offline responders
 from tenderlens.config import Settings
+from tenderlens.core.aggregate import price_statistics
 from tenderlens.core.errors import DataError, FatalError
 from tenderlens.core.models import (
     ComplianceFinding,
@@ -28,12 +30,15 @@ from tenderlens.core.models import (
     Document,
     DocumentRole,
     FindingStatus,
+    RiskFlag,
     RunRecord,
     ScoreFinding,
 )
 from tenderlens.core.routing import route
 from tenderlens.core.steps.compliance import StepOutput, check_compliance
 from tenderlens.core.steps.criteria import build_criteria
+from tenderlens.core.steps.risk import price_outlier_risks, review_bid
+from tenderlens.core.steps.schemas import BidFacts
 from tenderlens.core.steps.scoring import ScoringOutput, score_bid
 from tenderlens.llm.cache import ResponseCache
 from tenderlens.llm.providers import ProviderChain, build_providers
@@ -44,7 +49,9 @@ from tenderlens.store import audit, repo
 
 log = get_logger("tenderlens.pipeline")
 
-PROMPTS_USED = ("criteria_extract", "compliance_check", "score_criterion")
+PROMPTS_USED = (
+    "criteria_extract", "compliance_check", "score_criterion", "bid_facts", "risk_review",
+)
 
 
 @dataclass
@@ -195,6 +202,11 @@ def run_evaluation(
                     results, counters, timings,
                 )
                 outcomes.append(outcome)
+
+            prices = _risk_phase(
+                session, settings, runner, criteria, tokenised_bids, outcomes, tender_id,
+                recorder, results, timings,
+            )
     except FatalError as exc:
         # keep the reason in the audit trail even though the caller's transaction will roll back
         audit.append_event(
@@ -215,7 +227,7 @@ def run_evaluation(
     all_counters = {**{k: int(v) for k, v in tally.items() if k != "cost_usd"}, **counters}
     repo.save_run(
         session, record,
-        {"counters": all_counters,
+        {"counters": all_counters, "prices": prices,
          "bids": {o.bid_id: {"status": o.status, "errors": o.errors, "needs_review": o.needs_review}
                   for o in outcomes}},
     )
@@ -225,6 +237,61 @@ def run_evaluation(
          "seconds": record.timings_s["total"]},
     )
     return RunSummary(record, criteria, outcomes, all_counters)
+
+
+def _risk_phase(
+    session: Session, settings: Settings, runner: LlmRunner, criteria: CriteriaSet,
+    docs: dict[str, Document], outcomes: list[BidOutcome], tender_id: str,
+    recorder: SessionRecorder, results: list[LlmResult[Any]], timings: dict[str, float],
+) -> dict[str, float]:
+    """Risk review (spec §6.9): per bid in isolation, then price statistics across all bids.
+
+    Returns the stated total price per bid (for the memo). A bid whose review fails keeps its
+    compliance and score findings; the failure is recorded on the outcome and nothing is dropped
+    silently.
+    """
+    began = time.perf_counter()
+    per_bid: dict[str, list[RiskFlag]] = {}
+    facts_by_bid: dict[str, BidFacts] = {}
+    for outcome in outcomes:
+        bid_id = outcome.bid_id
+        with log_context(bid_id=bid_id):
+            out = _safe(
+                partial(
+                    review_bid, runner, docs[bid_id], criteria, outcome.compliance, settings,
+                    tender_id, bid_id,
+                )
+            )
+        if isinstance(out, _BranchFailure):
+            outcome.errors.append(f"risk review: {out.error}")
+            per_bid[bid_id] = []
+        else:
+            results.extend(out.results)
+            outcome.errors.extend(f"risk review: {e}" for e in out.errors)
+            per_bid[bid_id] = out.risks
+            if out.facts is not None:
+                facts_by_bid[bid_id] = out.facts
+        if any(e.startswith("risk review") for e in outcome.errors) and outcome.status == "OK":
+            outcome.status = "PARTIAL"
+
+    prices = {
+        b: f.stated_total for b, f in facts_by_bid.items() if f.stated_total is not None
+    }
+    stats = price_statistics(prices, settings.price_deviation_pct)
+    for risk in price_outlier_risks(stats, facts_by_bid, docs, settings, tender_id):
+        per_bid[risk.bid_id].append(risk)
+
+    with recorder.lock:
+        for bid_id, risks in per_bid.items():
+            repo.replace_risks(session, tender_id, bid_id, risks)
+    for bid_id, risks in per_bid.items():
+        recorder.audit(
+            "risks_reviewed",
+            {"bid_id": bid_id, "risks": [{"type": r.type.value, "source": r.source.value,
+                                          "status": r.status.value} for r in risks]},
+        )
+    timings["risk"] = round(time.perf_counter() - began, 2)
+    return prices
 
 
 def _prompt_versions() -> dict[str, str]:

@@ -106,11 +106,13 @@ def test_every_step_is_audited_and_the_run_record_is_complete(world: Any) -> Non
     assert run["model_ids"] == ["offline:offline"]
     assert run["prompt_versions"] == {
         "criteria_extract": "1", "compliance_check": "2", "score_criterion": "2",
+        "bid_facts": "1", "risk_review": "1",
     }
     assert {"criteria", A, B, "total"} <= set(run["timings_s"])
     assert run["config_snapshot"]["offline"] is True and run["finished_at"]
     assert run["bids"][A]["status"] == "OK"
-    assert run["counters"]["calls"] == 1 + 2 * 11  # criteria + (4 + 7) calls per bid
+    # criteria + (4 compliance + 7 scoring + facts + risk review) calls per bid
+    assert run["counters"]["calls"] == 1 + 2 * 13
     assert SECRET not in json.dumps(run)  # secrets never reach the stored config snapshot
 
 
@@ -317,4 +319,28 @@ def test_run_evaluation_needs_a_configured_provider_when_online(
     with pytest.raises(FatalError, match="no LLM provider"):
         _run(world, tender, settings)
     assert len(_events(world, tender, "run_failed")) == 1
+
+
+# ------------------------------------------------------------------ risk step
+def test_a_failing_risk_review_marks_the_bid_partial_and_keeps_its_findings(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = pipeline.review_bid
+
+    def flaky(runner: Any, doc: Any, criteria: Any, compliance: Any, settings: Any,
+              tender_id: str, bid_id: str) -> Any:
+        if bid_id == B:
+            raise RuntimeError("the risk step crashed")
+        return real(runner, doc, criteria, compliance, settings, tender_id, bid_id)
+
+    monkeypatch.setattr(pipeline, "review_bid", flaky)
+    tender = world.new_tender()
+    a, b = _run(world, tender).outcomes
+    assert (a.status, b.status) == ("OK", "PARTIAL")
+    assert "risk review: RuntimeError: the risk step crashed" in b.errors
+    with Session(world.engine) as session:
+        assert len(repo.list_compliance(session, tender, B)) == 4
+        assert len(repo.list_scores(session, tender, B)) == 7
+        (run,) = repo.list_runs(session, tender)
+    assert set(run["prices"]) == {A}  # the price of B could not be read; none was invented
 
