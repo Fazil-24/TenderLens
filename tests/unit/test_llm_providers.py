@@ -24,6 +24,7 @@ from tenderlens.llm.providers import (
     build_providers,
     classify_exception,
     estimate_cost,
+    retry_after_seconds,
 )
 from tenderlens.obs.tracing import callbacks
 
@@ -320,3 +321,54 @@ def test_scripted_model_plays_items_and_repeats_the_last(truth: dict[str, Any]) 
 
 
 
+
+
+# ------------------------------------------------------------------ rate limits and pacing
+_GEMINI_429 = (
+    "You exceeded your current quota, please check your plan and billing details.\n"
+    "* Quota exceeded for metric: generate_content_free_tier_requests, limit: {limit}, "
+    "model: gemini-2.5-pro, description: Generate content requests per {period} limit exceeded "
+    "on Free Tier.\nPlease retry in {wait}."
+)
+
+
+def _gemini_429(limit: int, period: str, wait: str) -> google_errors.ClientError:
+    text = _GEMINI_429.format(limit=limit, period=period, wait=wait)
+    body = {"error": {"message": text, "status": "RESOURCE_EXHAUSTED"}}
+    return google_errors.ClientError(429, body)
+
+
+def test_an_empty_daily_quota_is_a_provider_error_but_a_per_minute_limit_is_a_wait() -> None:
+    empty = classify_exception(_gemini_429(0, "day", "12h25m27.4s"))
+    assert type(empty) is ProviderError
+    limited = classify_exception(_gemini_429(10, "minute", "23.4s"))
+    assert type(limited) is TransientError and limited.context["retry_after"] == pytest.approx(23.4)
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [("Please retry in 23.4s.", 23.4), ("retry in 1m30s", 90.0), ("Retry in 12h25m27.4s", 44727.4),
+     ("no hint here", None)],
+)
+def test_retry_after_is_parsed_from_the_provider_message(text: str, seconds: float | None) -> None:
+    result = retry_after_seconds(text)
+    assert result == pytest.approx(seconds) if seconds is not None else result is None
+
+
+def test_calls_are_spaced_to_the_configured_rate() -> None:
+    settings = make_settings(llm_max_calls_per_minute=600)  # one call every 0.1 s
+    chain = ProviderChain([provider("gemini", [_answer()], settings=settings)], settings)
+    started = time.perf_counter()
+    for _ in range(4):
+        _invoke(chain)
+    assert time.perf_counter() - started >= 0.3 - 0.02  # three gaps of 0.1 s
+
+
+def test_a_retry_after_hint_delays_the_next_attempt_for_every_caller() -> None:
+    limited = _gemini_429(10, "minute", "0.4s")
+    primary = provider("gemini", [limited, _answer()])
+    chain = ProviderChain([primary], make_settings())
+    started = time.perf_counter()
+    result, trace = _invoke(chain)
+    assert result.parsed is not None and trace.count("attempt_failed") == 1
+    assert time.perf_counter() - started >= 0.38

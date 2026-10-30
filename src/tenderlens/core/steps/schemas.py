@@ -1,0 +1,68 @@
+"""What the LLM returns at each judgment point (spec §7: parsed with structured output).
+
+These are the model-facing parts of the domain models. Fields the code owns (ids, status,
+verification of citations, review reasons) are deliberately not here: the model never decides
+them.
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+from tenderlens.core.models import Verdict
+
+
+class CitationOut(BaseModel):
+    quote: str = Field(description="Text copied word for word from the page")
+    page: int = Field(ge=1, description="The page number the quote is on")
+
+
+class ComplianceAnswer(BaseModel):
+    verdict: Verdict = Field(
+        description="PASS: clearly met. FAIL: the bid shows it is not met. "
+        "NOT_FOUND: nothing relevant in the text."
+    )
+    evidence: list[CitationOut] = Field(
+        default_factory=list,
+        description="1 to 3 quotes for PASS or FAIL; none for NOT_FOUND",
+        max_length=3,
+    )
+    confidence: float = Field(ge=0, le=1, description="0 to 1: how sure you are of the verdict")
+    rationale: str = Field(description="One or two sentences explaining the verdict")
+
+
+class ScoreAnswer(BaseModel):
+    score: int = Field(ge=0, description="Integer from 0 to the maximum score")
+    evidence: list[CitationOut] = Field(
+        default_factory=list,
+        description="1 to 3 quotes that justify the score; none only if the score is 0",
+        max_length=3,
+    )
+    strengths: list[str] = Field(default_factory=list, description="Short phrases")
+    gaps: list[str] = Field(default_factory=list, description="Short phrases")
+    confidence: float = Field(ge=0, le=1, description="0 to 1: how sure you are of the score")
+
+
+class MandatoryDraft(BaseModel):
+    id: str = Field(description="The requirement id used in the RFP, e.g. M1")
+    name: str
+    description: str = Field(description="What the bidder must provide, in the RFP's words")
+    source: CitationOut = Field(description="Quote and page in the RFP where it is stated")
+
+
+class WeightedDraft(BaseModel):
+    id: str = Field(description="The criterion id used in the RFP, e.g. T1")
+    name: str
+    description: str
+    weight: float = Field(gt=0, description="Percentage weight; all weights sum to 100")
+    max_score: int = Field(gt=0, description="Maximum score for this criterion")
+    scoring_guidance: str = Field(description="How the RFP says to score it")
+    source: CitationOut = Field(description="Quote and page in the RFP where it is stated")
+
+
+class CriteriaDraft(BaseModel):
+    bid_deadline: str = Field(
+        description="The bid submission deadline as yyyy-mm-dd, or an empty string if not stated"
+    )
+    mandatory: list[MandatoryDraft]
+    weighted: list[WeightedDraft]

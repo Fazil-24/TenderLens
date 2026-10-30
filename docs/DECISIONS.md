@@ -274,6 +274,117 @@ bids. Live, `gemini-2.5-flash` answered correctly for an English and an Arabic d
 (about 2 to 4 seconds), and accepted a strict (`extra="forbid"`, `Literal`, `Field(ge=...)`)
 schema, which phase 5's domain models need. Only tokenised, fictional page text was sent.
 
+## ADR-023: Criteria builder
+The model reads the whole (tokenised) RFP, page-labelled, and returns a draft (ids as the RFP
+gives them, weights, max scores, guidance, the bid deadline, and a source quote and page for each
+item). Code validates it: weights sum to exactly 100, ids unique, every source quote verifies on
+its RFP page, the deadline parses. Failures go through the repair loop (2 repairs); if the model
+still cannot produce a valid set the run stops with a `FatalError`, because nothing can be
+evaluated without criteria. Criteria are stored versioned (`criteria_sets`); a run uses the
+latest version unless `--rebuild-criteria` is given, which is also how an officer edit (phase 7)
+will take effect. `CriteriaSet` gained an optional `bid_deadline`, used for expiry checks.
+
+## ADR-024: Retrieval
+BM25 (`BM25Plus`, so common terms cannot get a negative weight) over one passage per **page**,
+each carrying its section title (counted double). Pages, not whole sections, are the unit so every
+passage has exactly one page number to cite; this deviates from the spec's "sections". Matching is
+on normalised text with a light Arabic stemmer (drop the definite article "ال"), and the query is
+the requirement text plus a built-in bilingual procurement glossary (about 20 English/Arabic word
+groups, both directions), so an English requirement finds an Arabic bid. Without the stemmer the
+licence page of Arabic bids was missed (recall 0.89); with it, recall of the ground-truth evidence
+page at k=4 is 1.00 over the 30 digital bids. The glossary is a general procurement vocabulary,
+but it was written with this domain in mind, so that number is not a claim about other tenders.
+Passages from pages flagged for injection carry a visible warning in their label.
+
+## ADR-025: Compliance: NOT_FOUND needs a whole-bid search
+For each mandatory item the model sees the top-4 pages. A first `NOT_FOUND` triggers a second
+call with every page of the bid ("search scope: the whole bid"); only a `NOT_FOUND` that survives
+that is final. That is how an item that exists only in an appendix is found even when retrieval
+misses it. `NOT_FOUND` must cite nothing; `PASS` and `FAIL` must cite 1 to 3 quotes. The prompt
+(v2) says a `FAIL` needs a readable contradicting fact and an unreadable or missing value is
+`NOT_FOUND`: found live, a model read an empty OCR'd expiry date as "expired" with confidence 1.0.
+
+## ADR-026: Scoring and routing
+The model scores one criterion at a time from the top-4 pages; totals and weights are never
+computed here (that is `aggregate.py`, phase 6). A score above the maximum is repaired and, if it
+persists, is never recorded (`score=None`, `NEEDS_REVIEW`); a failed call likewise gives a finding
+with no verdict or score rather than a made-up one. Routing (`core/routing.py`) implements spec
+§6.11 and adds two rules found on the Arabic scan: a `NOT_FOUND` in a bid with unreadable pages is
+reviewed (the item may be on one of them), and a `FAIL` that cites OCR text is reviewed (a `FAIL`
+can disqualify a bid, OCR drops values, and a quote from garbled text still "verifies" because the
+garble really is on the page). Citation repairs are limited to 1 (`citation_repair_attempts`,
+spec §6.7); the criteria builder keeps the general 2.
+
+## ADR-027: Citation verifier
+Quote and page are normalised alike. Exact substring: `VERIFIED`. Otherwise a fuzzy partial match
+(rapidfuzz, threshold 88): `FUZZY_VERIFIED`; fragments shorter than 12 characters are never matched
+fuzzily (they match almost anything). A quote may elide text with "..."; every fragment must be on
+the page. It runs on the **tokenised** page text, because that is what the model saw. A failure
+produces a repair message that names the page and, if the quote exists elsewhere, says where.
+
+## ADR-028: The pipeline
+`run_evaluation` is deterministic: load documents, tokenise (PII vault), criteria, then each bid
+in turn with `RunnableParallel(compliance, scoring)` (two threads), then routing and saving.
+- One bid, or one branch of a bid, failing never fails the run: the missing items are stored as
+  `NEEDS_REVIEW` findings with no verdict/score and the error, and the bid is `PARTIAL` or `FAILED`.
+  Only a `FatalError` (misconfiguration, a PII leak, no criteria) stops the run, and it is audited
+  and committed first.
+- A session is not thread-safe and the audit chain is written one event at a time, so the audit,
+  metric and cache writes made by the two threads share one lock and the SQLite connection allows
+  cross-thread use (`check_same_thread=False`).
+- A re-run replaces the findings no officer has reviewed; approved or overridden findings are kept
+  and their item is not re-evaluated into a duplicate.
+- The run record stores the config snapshot (secrets are masked), prompt versions, models
+  (primary first), timings per step and bid, tokens, cost estimate and counters.
+
+## ADR-029: Offline stand-in
+`core/steps/offline.py` registers rule-based answers for the three schemas. They read the same
+prompts and pass through the same validators, retrieval, verification and routing as a model's
+answers, so the whole pipeline runs with no network or key. They are **plumbing, not a
+measurement**: rules written for the synthetic RFP and bids. Their answers are never cached
+(the rules change with the code, so a stale cached answer would be wrong). Quality numbers
+come from online runs only.
+
+## ADR-030: Rate limits and sibling models
+A 429 that asks for a short wait ("retry in 23s") is a rate limit: transient, and the wait is
+honoured by every caller; one that asks for hours, or says `limit: 0`, is an exhausted quota (a
+provider error). `llm_max_calls_per_minute` spaces calls client-side. A chain entry may be
+`provider:model`, so a model whose quota is used up falls back to a sibling. Needed live: the free
+tier of this key allows 20 requests per day per model for `gemini-2.5-flash` (a demo run needs
+about 35 calls), and `gemini-2.5-pro` has none.
+
+## ADR-031: Live results on the demo set (phase 5)
+Chain `gemini-3.1-flash-lite` > `gemini-3.5-flash` > `gemini-flash-latest`, 8 calls per minute,
+three bids (A clean, B ICV in an appendix, C Arabic scan), tokenised synthetic text only:
+- Mandatory verdicts: 10 of 12 agree with the ground truth. The two disagreements are bid C
+  (`NOT_FOUND`, both sent to review because the OCR lost the expiry dates); 0 wrong verdicts were
+  auto-accepted. A and B were fully correct with nothing to review, including B's appendix ICV.
+- Citations: 59 of 59 verified. No retries beyond one dropped connection, no fallbacks.
+- Scores inside the reference band: 15 of 21 (71%). The six misses (B: T3, C1; C: T1, T2, T3, C1)
+  were all auto-accepted, so a wrong **score** is not caught by routing today; that is what the
+  eval (phase 8) and the officer's review are for. Three bids is too few to call this a rate.
+- Before the prompt and routing change (first run): bid C's M1 and M2 were `FAIL` with confidence
+  1.0 and auto-accepted. That is how the two routing rules above were found.
+- About 264 s and 47k input tokens for three bids at 8 calls per minute.
+
+## Deviations from the spec (phase 5)
+- **New files not in the spec's layout:** `core/retrieval.py`, `core/routing.py`,
+  `core/steps/schemas.py` (what the LLM returns) and `core/steps/offline.py`.
+- **LLM-facing schemas are not the domain models** (`ComplianceAnswer`, `ScoreAnswer`,
+  `CriteriaDraft`): ids, status, citation verification and review reasons belong to the code, never
+  to the model. They are still parsed with `with_structured_output()`.
+- **Domain models changed:** `ComplianceFinding.verdict` and `ScoreFinding.score` may be `None`
+  (no valid answer, always `NEEDS_REVIEW`); `CriteriaSet.bid_deadline` added.
+- **Retrieval unit is the page** (ADR-024); a second whole-bid pass guards `NOT_FOUND` (ADR-025).
+- **Two routing rules beyond spec §6.11** (ADR-026).
+- **Citation repair is 1, general repair 2** (spec §6.7 vs §8.3).
+- **Provider chain entries `provider:model`, `llm_max_calls_per_minute`, 429 handling** (ADR-030),
+  and `check_same_thread=False` on SQLite (ADR-028).
+- **`tenderlens run`** implemented (`--online/--offline`, `--rebuild-criteria`); `report` is phase 6.
+- **Machine sleep:** this machine suspends during long runs (one bid took 56 minutes of wall
+  clock; the audit trail shows a single call stalled and one retry after "server disconnected").
+  Not a code defect; run long jobs with sleep disabled.
+
 ## Deviations from the spec (phase 4)
 - **New files not in the spec's layout:** `llm/fake.py` (offline and scripted models),
   `llm/prompting.py` (prompt loader and manifest; the spec's `llm/prompts/` holds the files),

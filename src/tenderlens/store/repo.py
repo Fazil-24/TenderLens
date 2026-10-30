@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from sqlmodel import Session, col, delete, select
 
 from tenderlens.config import Settings
 from tenderlens.core.errors import DataError
 from tenderlens.core.models import (
+    ComplianceFinding,
+    CriteriaSet,
     Document,
     DocumentRole,
+    FindingStatus,
     Page,
     PageFlag,
     PageSource,
     RiskFlag,
+    RunRecord,
+    ScoreFinding,
     Section,
     Tender,
 )
@@ -114,6 +121,132 @@ def load_document(session: Session, document_id: str) -> Document | None:
             for s in sections
         ],
     )
+
+
+def list_documents(
+    session: Session, tender_id: str, role: DocumentRole | None = None
+) -> list[Document]:
+    query = select(DocumentRow).where(DocumentRow.tender_id == tender_id)
+    if role is not None:
+        query = query.where(DocumentRow.role == role.value)
+    ordered = query.order_by(col(DocumentRow.bid_id), col(DocumentRow.id))
+    ids = [row.id for row in session.exec(ordered)]
+    return [doc for i in ids if (doc := load_document(session, i)) is not None]
+
+
+# ------------------------------------------------------------------ criteria
+def save_criteria_set(session: Session, criteria: CriteriaSet) -> None:
+    session.add(
+        CriteriaSetRow(
+            tender_id=criteria.tender_id, version=criteria.version,
+            payload=criteria.model_dump(mode="json"),
+        )
+    )
+    session.flush()
+
+
+def latest_criteria_set(session: Session, tender_id: str) -> CriteriaSet | None:
+    row = session.exec(
+        select(CriteriaSetRow)
+        .where(CriteriaSetRow.tender_id == tender_id)
+        .order_by(col(CriteriaSetRow.version).desc())
+        .limit(1)
+    ).first()
+    return CriteriaSet.model_validate(row.payload) if row else None
+
+
+# ------------------------------------------------------------------ findings
+COMPLIANCE = "COMPLIANCE"
+SCORE = "SCORE"
+_REVIEWED = (FindingStatus.APPROVED.value, FindingStatus.OVERRIDDEN.value)
+
+
+def _item_key(payload: dict[str, Any]) -> str:
+    """The requirement or criterion a finding is about."""
+    return str(payload.get("item_id") or payload.get("criterion_id"))
+
+
+def replace_findings(
+    session: Session,
+    tender_id: str,
+    bid_id: str,
+    kind: str,
+    findings: Sequence[ComplianceFinding | ScoreFinding],
+) -> None:
+    """Store a bid's findings of one kind.
+
+    A new run replaces the findings no officer has reviewed. Approved or overridden ones are kept
+    and their item is not re-evaluated into a duplicate: the officer's decision is not undone.
+    """
+    reviewed = session.exec(
+        select(FindingRow).where(
+            col(FindingRow.tender_id) == tender_id,
+            col(FindingRow.bid_id) == bid_id,
+            col(FindingRow.kind) == kind,
+            col(FindingRow.status).in_(_REVIEWED),
+        )
+    ).all()
+    kept_items = {_item_key(r.payload) for r in reviewed}
+    session.exec(
+        delete(FindingRow).where(
+            col(FindingRow.tender_id) == tender_id,
+            col(FindingRow.bid_id) == bid_id,
+            col(FindingRow.kind) == kind,
+            col(FindingRow.status).not_in(_REVIEWED),
+        )
+    )
+    for finding in findings:
+        if _item_key(finding.model_dump(mode="json")) in kept_items:
+            continue
+        session.add(
+            FindingRow(
+                id=finding.id, tender_id=tender_id, bid_id=bid_id, kind=kind,
+                status=finding.status.value, payload=finding.model_dump(mode="json"),
+            )
+        )
+    session.flush()
+
+
+def list_compliance(
+    session: Session, tender_id: str, bid_id: str | None = None
+) -> list[ComplianceFinding]:
+    return [
+        ComplianceFinding.model_validate(r.payload)
+        for r in _finding_rows(session, tender_id, bid_id, COMPLIANCE)
+    ]
+
+
+def list_scores(session: Session, tender_id: str, bid_id: str | None = None) -> list[ScoreFinding]:
+    return [
+        ScoreFinding.model_validate(r.payload)
+        for r in _finding_rows(session, tender_id, bid_id, SCORE)
+    ]
+
+
+def _finding_rows(
+    session: Session, tender_id: str, bid_id: str | None, kind: str
+) -> list[FindingRow]:
+    query = select(FindingRow).where(FindingRow.tender_id == tender_id, FindingRow.kind == kind)
+    if bid_id is not None:
+        query = query.where(FindingRow.bid_id == bid_id)
+    return list(session.exec(query.order_by(col(FindingRow.bid_id), col(FindingRow.id))))
+
+
+# ------------------------------------------------------------------ runs
+def save_run(session: Session, record: RunRecord, extra: dict[str, Any] | None = None) -> None:
+    payload = {**record.model_dump(mode="json"), **(extra or {})}
+    row = session.get(RunRow, record.run_id)
+    if row is None:
+        session.add(RunRow(run_id=record.run_id, tender_id=record.tender_id, payload=payload))
+    else:
+        row.payload = payload
+        session.add(row)
+    session.flush()
+
+
+def list_runs(session: Session, tender_id: str) -> list[dict[str, Any]]:
+    rows = session.exec(select(RunRow).where(RunRow.tender_id == tender_id))
+    return sorted((r.payload for r in rows), key=lambda p: str(p.get("started_at", "")))
 
 
 # ------------------------------------------------------------------ risks

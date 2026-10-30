@@ -8,7 +8,9 @@ content only (the LLM never sees PII), and rows remember their tender so a purge
 from __future__ import annotations
 
 import hashlib
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
+from typing import Any
 
 from sqlmodel import Session
 
@@ -33,11 +35,20 @@ class CachedAnswer:
 
 
 class ResponseCache:
-    def __init__(self, session: Session, tender_id: str) -> None:
+    """Cache backed by the caller's session; pass a lock to share it between threads."""
+
+    def __init__(
+        self, session: Session, tender_id: str, lock: AbstractContextManager[Any] | None = None
+    ) -> None:
         self._session = session
         self._tender_id = tender_id
+        self._lock: AbstractContextManager[Any] = lock or nullcontext()
 
     def get(self, key: str) -> CachedAnswer | None:
+        with self._lock:
+            return self._get(key)
+
+    def _get(self, key: str) -> CachedAnswer | None:
         row = self._session.get(LlmCacheRow, key)
         if row is None:
             return None
@@ -49,6 +60,24 @@ class ResponseCache:
         self,
         key: str,
         *,
+        prompt_id: str,
+        prompt_version: int,
+        model_id: str,
+        input_hash: str,
+        output: str,
+        provider: str,
+        input_tokens: int,
+        output_tokens: int,
+    ) -> None:
+        with self._lock:
+            self._put(
+                key, prompt_id, prompt_version, model_id, input_hash, output, provider,
+                input_tokens, output_tokens,
+            )
+
+    def _put(
+        self,
+        key: str,
         prompt_id: str,
         prompt_version: int,
         model_id: str,

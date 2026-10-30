@@ -1,6 +1,18 @@
 {
+  "compliance_check": {
+    "sha256": "8cd45bc2fe81d86868fe065938ea19671bb932c69576fceababd3055434b6905",
+    "version": 2
+  },
+  "criteria_extract": {
+    "sha256": "8aade44fa007a946619e30d408f174e8df51ef3818ca2ca2e4e03984ae8e5f99",
+    "version": 1
+  },
   "licence_check": {
     "sha256": "33fc34520610e447a72d68210715d297ec425e761e1d3523b24a0dc98158655a",
     "version": 1
+  },
+  "score_criterion": {
+    "sha256": "19855b3024b8d2463386c85c9bda64a4586f0a79035531fc177162c174ca4096",
+    "version": 2
   }
 }

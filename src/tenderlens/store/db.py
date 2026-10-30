@@ -180,6 +180,9 @@ def make_engine(settings: Settings | None = None) -> Engine:
     try:
         if cfg.db_url.startswith("sqlite"):
             cfg.data_dir.mkdir(parents=True, exist_ok=True)
+            # The pipeline runs two branches per bid in threads; all session access is serialised
+            # by a lock, so sharing the connection across threads is safe.
+            return create_engine(cfg.db_url, connect_args={"check_same_thread": False})
         return create_engine(cfg.db_url)
     except Exception as exc:  # misconfigured URL or unwritable directory
         raise FatalError(f"database unavailable: {exc}") from exc

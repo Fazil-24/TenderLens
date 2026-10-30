@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from uuid import uuid4
 
@@ -147,6 +147,7 @@ class WeightedCriterion(_Model):
 class CriteriaSet(_Model):
     tender_id: str
     version: int = Field(default=1, ge=1)
+    bid_deadline: date | None = None  # expiry checks are made against this date
     mandatory: list[MandatoryItem]
     weighted: list[WeightedCriterion]
 
@@ -171,15 +172,15 @@ class _FindingBase(_Model):
 class ComplianceFinding(_FindingBase):
     id: str = Field(default_factory=lambda: new_id("cmp"))
     item_id: str
-    verdict: Verdict
+    verdict: Verdict | None = None  # None = no valid answer was produced (always NEEDS_REVIEW)
     evidence: list[Evidence] = Field(default_factory=list)
-    rationale: str
+    rationale: str = ""
 
 
 class ScoreFinding(_FindingBase):
     id: str = Field(default_factory=lambda: new_id("scr"))
     criterion_id: str
-    score: int = Field(ge=0)
+    score: int | None = Field(default=None, ge=0)  # None = no valid score (NEEDS_REVIEW)
     max_score: int = Field(gt=0)
     evidence: list[Evidence] = Field(default_factory=list, max_length=3)
     strengths: list[str] = Field(default_factory=list)
@@ -187,7 +188,7 @@ class ScoreFinding(_FindingBase):
 
     @model_validator(mode="after")
     def _score_in_range(self) -> ScoreFinding:
-        if self.score > self.max_score:
+        if self.score is not None and self.score > self.max_score:
             raise ValueError(f"score {self.score} exceeds max_score {self.max_score}")
         return self
 

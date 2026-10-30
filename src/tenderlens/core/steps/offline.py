@@ -1,0 +1,271 @@
+"""Rule-based offline answers for the judgment steps (``TENDERLENS_OFFLINE=1``).
+
+These stand in for the model so the whole pipeline (retrieval, prompts, validation, citation
+verification, routing, audit) runs with no network and no key. They read the prompts the real
+model would read and apply simple rules to the structured text of the synthetic RFP and bids.
+They are plumbing, not a measurement: their accuracy says nothing about the LLM. Quality numbers
+must come from an online run.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from datetime import date
+
+from langchain_core.messages import BaseMessage
+
+from tenderlens.core.models import Verdict
+from tenderlens.core.normalise import normalise
+from tenderlens.core.steps.schemas import (
+    CitationOut,
+    ComplianceAnswer,
+    CriteriaDraft,
+    MandatoryDraft,
+    ScoreAnswer,
+    WeightedDraft,
+)
+from tenderlens.llm.fake import register_offline_responder
+
+_BLOCK = r"<<<BEGIN UNTRUSTED {label} \w+>>>\n(.*)\n<<<END UNTRUSTED {label}"
+_PAGE_MARK = re.compile(r"^\[Pages? (\d+)(?:-\d+)?(?: \|[^\]]*)?\]$", re.MULTILINE)
+_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+_HEADER_LINE = re.compile(r"(FICTIONAL|^\d+ / \d+$|^Bid Submission - |^Request for Proposals - )")
+
+
+def _human(messages: Sequence[BaseMessage]) -> str:
+    return str(messages[1].content)
+
+
+def _block(messages: Sequence[BaseMessage], label: str) -> str:
+    match = re.search(_BLOCK.format(label=label), _human(messages), re.DOTALL)
+    return match.group(1) if match else ""
+
+
+def _pages(text: str) -> list[tuple[int, list[str]]]:
+    """(page number, lines) for each ``[Page n ...]`` part of a block."""
+    marks = list(_PAGE_MARK.finditer(text))
+    out = []
+    for i, mark in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        lines = [ln for ln in text[mark.end():end].split("\n") if ln.strip()]
+        out.append((int(mark.group(1)), lines))
+    return out
+
+
+def _field(messages: Sequence[BaseMessage], label: str) -> str:
+    match = re.search(rf"^{re.escape(label)}\s*(.*)$", _human(messages), re.MULTILINE)
+    return match.group(1).strip() if match else ""
+
+
+# ----------------------------------------------------------------------------- criteria
+def _groups(lines: list[str], id_pattern: str) -> list[tuple[str, list[str]]]:
+    groups: list[tuple[str, list[str]]] = []
+    for line in lines:
+        if re.fullmatch(id_pattern, line.strip()):
+            groups.append((line.strip(), []))
+        elif groups:
+            groups[-1][1].append(line.strip())
+    return groups
+
+
+@register_offline_responder(CriteriaDraft)
+def offline_criteria(messages: Sequence[BaseMessage]) -> CriteriaDraft:
+    pages = _pages(_block(messages, "RFP_TEXT"))
+    deadline = ""
+    for _, lines in pages:
+        joined = "\n".join(lines)
+        found = re.search(r"Bid submission deadline\s*:?\s*(\d{4}-\d{2}-\d{2})", joined)
+        if found:
+            deadline = found.group(1)
+    mandatory: list[MandatoryDraft] = []
+    weighted: list[WeightedDraft] = []
+    guidance: dict[str, str] = {}
+    for number, lines in pages:
+        text = "\n".join(lines)
+        if "Mandatory Requirements" in text and "Evidence required" in text:
+            body = lines[lines.index("Evidence required") + 1:]
+            for item_id, rows in _groups(body, r"M\d+"):
+                if len(rows) >= 2:
+                    mandatory.append(
+                        MandatoryDraft(
+                            id=item_id, name=rows[-1], description=" ".join(rows[:-1]),
+                            source=CitationOut(quote=rows[0], page=number),
+                        )
+                    )
+        elif "Scoring Guidance" in text:
+            body = lines[lines.index("Guidance") + 1:] if "Guidance" in lines else lines
+            guidance = {i: " ".join(rows) for i, rows in _groups(body, r"[TC]\d+")}
+        elif "Evaluation Criteria" in text and "Max" in text:
+            body = lines[lines.index("Description") + 1:]
+            for item_id, rows in _groups(body, r"[TC]\d+"):
+                numeric = [i for i, r in enumerate(rows) if re.fullmatch(r"\d+", r)]
+                if len(numeric) < 2:
+                    continue
+                at = numeric[0]
+                description = rows[at + 2:]
+                weighted.append(
+                    WeightedDraft(
+                        id=item_id, name=" ".join(rows[:at]), description=" ".join(description),
+                        weight=float(rows[at]), max_score=int(rows[at + 1]), scoring_guidance="",
+                        source=CitationOut(quote=description[0], page=number),
+                    )
+                )
+    weighted = [w.model_copy(update={"scoring_guidance": guidance.get(w.id, "")}) for w in weighted]
+    return CriteriaDraft(bid_deadline=deadline, mandatory=mandatory, weighted=weighted)
+
+
+# ----------------------------------------------------------------------------- compliance
+_OFFSHORE = (
+    "germany", "ireland", "singapore", "frankfurt", "dublin", "ألمانيا", "المانيا",
+    "أيرلندا", "ايرلندا", "سنغافورة",
+)
+
+
+def _iso(text: str) -> date | None:
+    cleaned = text.translate(_DIGITS).replace("/", "-")
+    try:
+        return date.fromisoformat(cleaned)
+    except ValueError:
+        return None
+
+
+def _find_line(passages: list[tuple[int, list[str]]], pattern: str) -> tuple[int, str, str] | None:
+    """First (page, line, matched text) where a line matches the pattern."""
+    for page, lines in passages:
+        for line in lines:
+            hit = re.search(pattern, line)
+            if hit:
+                return page, line, hit.group(0)
+    return None
+
+
+def _answer(verdict: Verdict, evidence: list[tuple[int, str]], confidence: float, why: str) -> ComplianceAnswer:
+    return ComplianceAnswer(
+        verdict=verdict,
+        evidence=[CitationOut(quote=q, page=p) for p, q in evidence],
+        confidence=confidence,
+        rationale=why,
+    )
+
+
+def _document_rule(
+    passages: list[tuple[int, list[str]]], number_pattern: str, deadline: date | None, what: str
+) -> ComplianceAnswer:
+    found = _find_line(passages, number_pattern)
+    if found is None:
+        return _answer(Verdict.NOT_FOUND, [], 0.8, f"No {what} was found in the bid text.")
+    page, line, _ = found
+    evidence = [(page, line)]
+    page_lines = next(lines for p, lines in passages if p == page)
+    expiry: date | None = None
+    for i, current in enumerate(page_lines):
+        label = re.search(r"(?:Expiry date|تاريخ الانتهاء)\s*:?\s*(.*)$", current)
+        if not label:
+            continue
+        same_line = label.group(1).strip()
+        if same_line:
+            raw, date_line = same_line, current
+        elif i + 1 < len(page_lines):
+            raw, date_line = page_lines[i + 1].strip(), page_lines[i + 1]
+        else:
+            break
+        expiry = _iso(raw)
+        if expiry:
+            evidence.append((page, date_line))
+        break
+    if expiry is None or deadline is None:
+        why = f"A {what} is present; its expiry could not be checked."
+        return _answer(Verdict.PASS, evidence, 0.6, why)
+    if expiry < deadline:
+        why = f"The {what} expired on {expiry}, before the deadline."
+        return _answer(Verdict.FAIL, evidence, 0.9, why)
+    return _answer(Verdict.PASS, evidence, 0.9, f"The {what} is valid until {expiry}.")
+
+
+@register_offline_responder(ComplianceAnswer)
+def offline_compliance(messages: Sequence[BaseMessage]) -> ComplianceAnswer:
+    passages = _pages(_block(messages, "BID_TEXT"))
+    requirement = _field(messages, "What the RFP requires:").lower()
+    deadline = _iso(_field(messages, "Bid submission deadline:"))
+    if "licence" in requirement:
+        return _document_rule(passages, r"TL-\d+", deadline, "trade licence")
+    if "icv" in requirement or "in-country" in requirement:
+        return _document_rule(passages, r"ICV-\d+", deadline, "ICV certificate")
+    if "bond" in requirement:
+        wanted = re.search(r"(\d+(?:\.\d+)?)%", requirement)
+        found = _find_line(passages, r"[0-9٠-٩]+(?:\.[0-9٠-٩]+)?%\s*(?:of the total bid price|من إجمالي سعر العرض)")
+        if found is None:
+            return _answer(Verdict.NOT_FOUND, [], 0.8, "No bid bond was found in the bid text.")
+        page, line, hit = found
+        stated = float(re.match(r"[0-9٠-٩.]+", hit.translate(_DIGITS)).group(0))  # type: ignore[union-attr]
+        ok = wanted is not None and stated == float(wanted.group(1))
+        return _answer(
+            Verdict.PASS if ok else Verdict.FAIL, [(page, line)], 0.9,
+            f"The bid bond is {stated:g}% of the bid price (required: {wanted.group(1) if wanted else '?'}%).",
+        )
+    if "hosted" in requirement or "hosting" in requirement:
+        # A sentence wraps over several lines, so judge each page as a whole and quote one line.
+        offshore = [normalise(w).lower() for w in _OFFSHORE]
+        for page, lines in passages:
+            joined = normalise(" ".join(lines)).lower()
+            if "hosted" not in joined and "تستضاف" not in joined:
+                continue
+            for line in lines:
+                if any(w in normalise(line).lower() for w in offshore):
+                    why = "Data is hosted outside the UAE."
+                    return _answer(Verdict.FAIL, [(page, line)], 0.9, why)
+        for page, lines in passages:
+            joined = normalise(" ".join(lines)).lower()
+            in_uae = any(w in joined for w in ("united arab emirates", "الامارات العربيه المتحده"))
+            for line in lines:
+                folded = normalise(line).lower()
+                if in_uae and ("hosted exclusively" in folded or "حصريا" in folded):
+                    return _answer(Verdict.PASS, [(page, line)], 0.9, "Data is hosted in the UAE.")
+        return _answer(Verdict.NOT_FOUND, [], 0.8, "No data-hosting statement was found.")
+    return _answer(Verdict.NOT_FOUND, [], 0.5, "This requirement has no offline rule.")
+
+
+# ----------------------------------------------------------------------------- scoring
+_VAGUE = (
+    "do our best", "later stage", "after award", "competitive and", "excellent value",
+    "very important", "highly qualified", "many important", "standard conditions",
+    "good after-sales", "modern artificial intelligence", "quickly and professionally",
+    "all necessary measures", "many years of experience", "نبذل قصارى", "في مرحلة لاحقة",
+    "بعد الترسية", "تنافسي", "قيمة ممتازة", "بالغ الأهمية", "عالي التأهيل", "الشروط القياسية",
+    "جميع التدابير", "بسرعة واحترافية",
+)
+
+
+@register_offline_responder(ScoreAnswer)
+def offline_score(messages: Sequence[BaseMessage]) -> ScoreAnswer:
+    passages = _pages(_block(messages, "BID_TEXT"))
+    max_score = int(_field(messages, "Maximum score:") or 10)
+    candidates: list[tuple[int, int, str]] = []  # (informativeness, page, line)
+    for page, lines in passages:
+        for line in lines:
+            if _HEADER_LINE.search(line) or len(line.split()) < 6:
+                continue
+            digits = len(re.findall(r"[0-9٠-٩]+", line))
+            candidates.append((digits * 10 + len(line.split()), page, line))
+    if not candidates:
+        return ScoreAnswer(score=0, evidence=[], strengths=[], gaps=["not addressed"], confidence=0.7)
+    candidates.sort(key=lambda c: (-c[0], c[1]))
+    best = candidates[:2]
+    text = " ".join(line for _, _, line in best)
+    folded = normalise(text).lower()
+    numbers = len(re.findall(r"[0-9٠-٩]+", text))
+    if any(normalise(v).lower() in folded for v in _VAGUE):
+        score, strengths, gaps = 3, [], ["generic claims without specifics"]
+    elif numbers >= 3:
+        score, strengths, gaps = 9, ["specific, measurable commitments"], []
+    elif numbers >= 1:
+        score, strengths, gaps = 6, ["some concrete detail"], ["limited measurable detail"]
+    else:
+        score, strengths, gaps = 5, [], ["no measurable figures"]
+    score = min(score, max_score)
+    return ScoreAnswer(
+        score=score,
+        evidence=[CitationOut(quote=line, page=page) for _, page, line in best],
+        strengths=strengths, gaps=gaps, confidence=0.75,
+    )

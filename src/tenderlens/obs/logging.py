@@ -36,8 +36,10 @@ class _StderrLogger(structlog.PrintLogger):
 
 def configure_logging(level: str = "INFO") -> None:
     logging.basicConfig(format="%(message)s", stream=sys.stderr, level=level.upper(), force=True)
-    for noisy in ("presidio-analyzer", "httpx", "httpcore", "google_genai", "openai"):
+    for noisy in ("httpx", "httpcore", "google_genai", "openai"):
         logging.getLogger(noisy).setLevel(logging.WARNING)  # chatty at INFO, nothing we audit
+    # Presidio warns once per spaCy label it does not map (CARDINAL, PERCENT, ...), per call.
+    logging.getLogger("presidio-analyzer").setLevel(logging.ERROR)
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,

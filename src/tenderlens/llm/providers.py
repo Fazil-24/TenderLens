@@ -8,6 +8,7 @@ that the runner turns into audit events.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -37,7 +38,9 @@ log = get_logger("tenderlens.llm")
 T = TypeVar("T", bound=BaseModel)
 
 _TRANSIENT_STATUS = {408, 409, 425, 429}
-_QUOTA_WORDS = ("insufficient_quota", "exceeded your current quota", "quota exhausted", "billing")
+_QUOTA_WORDS = ("insufficient_quota", "exceeded your current quota", "quota exhausted", "limit: 0")
+_MAX_AUTO_WAIT_S = 120.0  # a 429 that says "retry in" longer than this is not worth waiting for
+_RETRY_IN = re.compile(r"retry in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", re.IGNORECASE)
 _TRANSIENT_NAMES = {
     "APITimeoutError", "APIConnectionError", "RateLimitError", "InternalServerError",
     "ServiceUnavailable", "ServerError", "DeadlineExceeded", "ResourceExhausted",
@@ -54,22 +57,39 @@ def _status_code(exc: BaseException) -> int | None:
     return None
 
 
+def retry_after_seconds(text: str) -> float | None:
+    """The wait a provider asks for ("Please retry in 23.4s", "...in 12h25m27s"), if any."""
+    match = _RETRY_IN.search(text)
+    if match is None or not any(match.groups()):
+        return None
+    hours, minutes, seconds = (float(g) if g else 0.0 for g in match.groups())
+    return hours * 3600 + minutes * 60 + seconds
+
+
 def classify_exception(exc: BaseException) -> TenderLensError:
     """Map a provider/SDK exception onto the error taxonomy (spec §8.1).
 
     Transient (timeouts, rate limits, 5xx, connection resets) is retried. Anything else, such as
     an invalid key, an exhausted quota, a rejected request or an unknown failure, is a provider
-    error: stop retrying this provider and fall back to the next one.
+    error: stop retrying this provider and fall back to the next one. A 429 that asks for a
+    short wait is a rate limit (transient, and the wait is honoured); one that asks for hours, or
+    says the limit is 0, is an exhausted quota.
     """
     if isinstance(exc, TenderLensError):
         return exc
-    message = str(exc)[:300]
+    full = str(exc)[:4000]
+    message = full[:300]
     if isinstance(exc, TimeoutError | FutureTimeout | httpx.TimeoutException):
         return TransientError(f"timeout: {message}")
     if isinstance(exc, httpx.NetworkError | httpx.RemoteProtocolError | ConnectionError):
         return TransientError(f"connection error: {message}")
     status = _status_code(exc)
-    lowered = message.lower()
+    lowered = full.lower()
+    hint = retry_after_seconds(full)
+    if hint is not None and hint <= _MAX_AUTO_WAIT_S and (
+        status == 429 or "resource_exhausted" in lowered
+    ):
+        return TransientError(f"rate limited, retry in {hint:.0f}s: {message}", retry_after=hint)
     if any(word in lowered for word in _QUOTA_WORDS):
         return ProviderError(f"quota exhausted: {message}")
     if status is not None:
@@ -165,32 +185,39 @@ class Provider:
 
 
 # ----------------------------------------------------------------------------- building
-def _build_model(name: str, settings: Settings) -> tuple[BaseChatModel, str] | None:
-    """The chat model for one provider name, or ``None`` if it has no credentials."""
+def _build_model(
+    name: str, settings: Settings, model: str | None = None
+) -> tuple[BaseChatModel, str] | None:
+    """The chat model for one provider name, or ``None`` if it has no credentials.
+
+    ``model`` overrides the configured model of that provider (see ``build_providers``).
+    """
     if name == "gemini":
         if settings.google_api_key is None:
             return None
         from langchain_google_genai import ChatGoogleGenerativeAI
 
+        model_id = model or settings.gemini_model
         return (
             ChatGoogleGenerativeAI(
-                model=settings.gemini_model,
+                model=model_id,
                 google_api_key=settings.google_api_key,
                 temperature=settings.llm_temperature,
                 max_output_tokens=settings.llm_max_output_tokens,
                 timeout=settings.llm_timeout_s,
                 max_retries=0,  # retries are ours, so they are counted and audited
             ),
-            settings.gemini_model,
+            model_id,
         )
     if name == "openai":
         if settings.openai_api_key is None:
             return None
         from langchain_openai import ChatOpenAI
 
+        model_id = model or settings.openai_model
         return (
             ChatOpenAI(
-                model=settings.openai_model,
+                model=model_id,
                 api_key=settings.openai_api_key,
                 base_url=settings.openai_base_url,
                 temperature=settings.llm_temperature,
@@ -198,26 +225,32 @@ def _build_model(name: str, settings: Settings) -> tuple[BaseChatModel, str] | N
                 timeout=settings.llm_timeout_s,
                 max_retries=0,
             ),
-            settings.openai_model,
+            model_id,
         )
     if name == "ollama":
         from langchain_ollama import ChatOllama
 
+        model_id = model or settings.ollama_model
         return (
             ChatOllama(
-                model=settings.ollama_model,
+                model=model_id,
                 base_url=settings.ollama_base_url,
                 temperature=settings.llm_temperature,
                 num_predict=settings.llm_max_output_tokens,
                 client_kwargs={"timeout": settings.llm_timeout_s},
             ),
-            settings.ollama_model,
+            model_id,
         )
     raise FatalError(f"unknown provider '{name}' (expected gemini, openai or ollama)")
 
 
 def build_providers(settings: Settings) -> list[Provider]:
-    """Providers in configured order. Offline mode is a single deterministic fake."""
+    """Providers in configured order. Offline mode is a single deterministic fake.
+
+    An entry of the chain is ``provider`` or ``provider:model``. The second form puts another
+    model of the same provider next in line, which is how a model whose quota is used up falls
+    back to a sibling (for example ``["gemini", "gemini:gemini-2.5-flash-lite"]``).
+    """
 
     def breaker() -> CircuitBreaker:
         return CircuitBreaker(settings.breaker_failures, settings.breaker_cooldown_s)
@@ -225,10 +258,11 @@ def build_providers(settings: Settings) -> list[Provider]:
     if settings.offline:
         return [Provider("offline", "offline", OfflineChatModel(), breaker())]
     providers: list[Provider] = []
-    for name in settings.provider_chain:
-        built = _build_model(name, settings)
+    for entry in settings.provider_chain:
+        name, _, model = entry.partition(":")
+        built = _build_model(name, settings, model or None)
         if built is None:
-            log.warning("provider_skipped", provider=name, reason="no credentials configured")
+            log.warning("provider_skipped", provider=entry, reason="no credentials configured")
             continue
         providers.append(Provider(name, built[1], built[0], breaker()))
     if not providers:
@@ -248,10 +282,29 @@ class ProviderChain:
             raise FatalError("a provider chain needs at least one provider")
         self.providers = list(providers)
         self._settings = settings
+        self._pace = threading.Lock()
+        self._next_slot = 0.0  # earliest start of the next call (client-side rate limit)
+        self._cooldown_until = 0.0  # a provider asked us to wait (429 "retry in ...")
 
     @property
     def primary_model_id(self) -> str:
         return self.providers[0].model_id
+
+    def _wait_turn(self) -> None:
+        """Space calls out to ``llm_max_calls_per_minute`` and honour a provider's retry-after."""
+        per_minute = self._settings.llm_max_calls_per_minute
+        with self._pace:
+            now = time.monotonic()
+            slot = max(now, self._next_slot, self._cooldown_until)
+            self._next_slot = slot + (60.0 / per_minute if per_minute > 0 else 0.0)
+        if slot > now:
+            time.sleep(slot - now)
+
+    def _note_retry_after(self, error: TenderLensError) -> None:
+        hint = error.context.get("retry_after")
+        if isinstance(hint, int | float):
+            with self._pace:
+                self._cooldown_until = max(self._cooldown_until, time.monotonic() + float(hint))
 
     def _call_once(
         self,
@@ -269,6 +322,7 @@ class ProviderChain:
         attempt = attempts[provider.name]
         if index > 0 and attempt == 1:
             trace.add("fallback", to=provider.name, model_id=provider.model_id)
+        self._wait_turn()
         started = time.perf_counter()
         runnable = provider.model.with_structured_output(schema, include_raw=True)
         pool = ThreadPoolExecutor(max_workers=1)
@@ -279,6 +333,7 @@ class ProviderChain:
             out = cast(dict[str, Any], future.result(timeout=self._settings.llm_timeout_s))
         except Exception as exc:
             error = classify_exception(exc)
+            self._note_retry_after(error)
             provider.breaker.record_failure()
             trace.add(
                 "attempt_failed", provider=provider.name, attempt=attempt,

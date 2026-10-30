@@ -112,9 +112,56 @@ def llm_check(
 
 
 @app.command()
-def run(tender_id: str) -> None:
-    """Run the evaluation pipeline for a tender."""
-    _not_implemented("run", 5)
+def run(
+    tender_id: str,
+    online: bool | None = typer.Option(
+        None, "--online/--offline",
+        help="--online sends tokenised text to the configured provider; default: .env setting.",
+    ),
+    rebuild_criteria: bool = typer.Option(
+        False, "--rebuild-criteria", help="Extract the criteria again (new version)."
+    ),
+) -> None:
+    """Run the evaluation pipeline (criteria, compliance, scoring, routing) for a tender."""
+    from tenderlens.core.pipeline import run_evaluation
+
+    settings = get_settings()
+    if online is not None:
+        settings = settings.model_copy(update={"offline": not online})
+    try:
+        engine = make_engine(settings)
+        init_db(engine)
+        with session_scope(engine) as session:
+            if repo.get_tender(session, tender_id) is None:
+                raise DataError(f"unknown tender: {tender_id}")
+            summary = run_evaluation(session, settings, tender_id, rebuild_criteria)
+    except (DataError, FatalError) as exc:
+        _fail(exc)
+    mode = "offline (rule-based stand-in)" if settings.offline else "online"
+    models = ", ".join(summary.record.model_ids)
+    typer.echo(f"run {summary.record.run_id} [{mode}]  models: {models}")
+    typer.echo(
+        f"criteria v{summary.criteria.version}: {len(summary.criteria.mandatory)} mandatory, "
+        f"{len(summary.criteria.weighted)} weighted"
+    )
+    for outcome in summary.outcomes:
+        verdicts = " ".join(
+            f"{f.item_id}={f.verdict.value if f.verdict else '?'}"
+            f"{'*' if f.status.value == 'NEEDS_REVIEW' else ''}"
+            for f in outcome.compliance
+        )
+        typer.echo(
+            f"  {outcome.bid_id}: {outcome.status}  needs_review={outcome.needs_review}  "
+            f"{verdicts}  ({outcome.seconds}s)"
+        )
+        for error in outcome.errors:
+            typer.echo(f"    ! {error}")
+    usage = summary.record.token_usage
+    typer.echo(
+        f"tokens {usage.get('input', 0)} in / {usage.get('output', 0)} out, "
+        f"est. cost ${summary.record.cost_estimate_usd:.4f}, "
+        f"{summary.record.timings_s['total']}s   (* = needs review)"
+    )
 
 
 @app.command()

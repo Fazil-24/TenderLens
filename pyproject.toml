@@ -74,7 +74,18 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 "src/tenderlens/pii/*.py" = ["RUF001", "RUF003"]
 "src/tenderlens/core/verify/injection.py" = ["RUF001", "RUF003"]
 "src/tenderlens/llm/healthcheck.py" = ["RUF001", "RUF003"]
+# The glossary is a table of bilingual word lists; one tuple per line reads best.
+"src/tenderlens/core/retrieval.py" = ["RUF001", "RUF003", "E501"]
+"src/tenderlens/core/steps/offline.py" = ["RUF001", "RUF003", "E501"]
 "tests/unit/test_normalise.py" = ["RUF001", "RUF003", "E501"]
+"tests/unit/test_citations.py" = ["RUF001", "RUF003"]
+# Dense assertions over long finding payloads read better unwrapped.
+"tests/unit/test_pipeline.py" = ["E501"]
+"tests/unit/test_steps.py" = ["E501"]
+"tests/unit/test_cli_run.py" = ["E501"]
+"tests/unit/test_routing.py" = ["E501"]
+"tests/integration/test_pipeline_demo.py" = ["E501"]
+"tests/unit/test_retrieval.py" = ["RUF001", "RUF003"]
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["typer.Argument", "typer.Option"]
@@ -106,5 +117,5 @@ module = ["evals.*"]
 disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
-module = ["arabic_reshaper.*", "bidi.*", "reportlab.*", "pytesseract.*", "langfuse.*"]
+module = ["arabic_reshaper.*", "bidi.*", "reportlab.*", "pytesseract.*", "langfuse.*", "rank_bm25.*"]
 ignore_missing_imports = true

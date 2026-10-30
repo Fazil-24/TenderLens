@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Generic, Protocol, TypeVar
@@ -57,17 +58,35 @@ class NullRecorder:
 
 
 class SessionRecorder:
-    """Writes audit events (hash-chained) and metrics through the caller's DB session."""
+    """Writes audit events (hash-chained) and metrics through the caller's DB session.
 
-    def __init__(self, session: Session, tender_id: str, run_id: str) -> None:
+    A session is not thread-safe and the audit chain must be written one event at a time, so
+    every write takes the lock; pass the same lock to everything else that shares the session.
+    """
+
+    def __init__(
+        self,
+        session: Session,
+        tender_id: str,
+        run_id: str,
+        lock: AbstractContextManager[Any] | None = None,
+    ) -> None:
         self._session, self._tender_id, self._run_id = session, tender_id, run_id
+        self._lock: AbstractContextManager[Any] = lock or nullcontext()
+
+    @property
+    def lock(self) -> AbstractContextManager[Any]:
+        """Hold this around any other use of the shared session while threads are running."""
+        return self._lock
 
     def audit(self, event_type: str, data: dict[str, Any]) -> None:
         payload = {"run_id": self._run_id, **data}
-        audit.append_event(self._session, self._tender_id, event_type, payload)
+        with self._lock:
+            audit.append_event(self._session, self._tender_id, event_type, payload)
 
     def metric(self, name: str, value: float, **labels: object) -> None:
-        record_metric(self._session, self._run_id, self._tender_id, name, value, **labels)
+        with self._lock:
+            record_metric(self._session, self._run_id, self._tender_id, name, value, **labels)
 
 
 @dataclass
@@ -129,7 +148,8 @@ class LlmRunner:
         self._settings = settings
         self._chain = chain
         self._recorder: Recorder = recorder or NullRecorder()
-        self._cache = cache if settings.cache_enabled else None
+        # Offline answers come from rules that change with the code, so they are never cached.
+        self._cache = cache if settings.cache_enabled and not settings.offline else None
         self._pii_guard = pii_guard
         self._tender_id, self._run_id = tender_id, run_id
 
@@ -157,6 +177,7 @@ class LlmRunner:
         untrusted: Mapping[str, str] | None = None,
         validators: Sequence[Validator] = (),
         bid_id: str | None = None,
+        max_repairs: int | None = None,
     ) -> LlmResult[T]:
         messages = prompt.render(trusted, untrusted)
         input_hash = _hash_messages(messages)
@@ -170,8 +191,9 @@ class LlmRunner:
         with log_context(**context):
             self._check_pii(messages, step)
             key = cache_key(prompt.id, prompt.version, self._chain.primary_model_id, input_hash)
+            repairs = self._settings.repair_max_attempts if max_repairs is None else max_repairs
             outcome = self._from_cache(key, schema, result, step, bid_id) or self._loop(
-                prompt, schema, messages, validators, result, key, step, bid_id
+                prompt, schema, messages, validators, result, key, step, bid_id, repairs
             )
             self._finish(outcome, step)
             return outcome
@@ -219,10 +241,10 @@ class LlmRunner:
         key: str,
         step: str,
         bid_id: str | None,
+        max_repairs: int,
     ) -> LlmResult[T]:
         messages = list(base)
         all_errors: list[str] = []
-        max_repairs = self._settings.repair_max_attempts
         for attempt in range(max_repairs + 1):
             with log_context(attempt=attempt + 1):
                 trace = CallTrace()

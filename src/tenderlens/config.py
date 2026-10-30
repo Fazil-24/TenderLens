@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     # verification and routing
     fuzzy_threshold: float = 88.0
     confidence_threshold: float = 0.7
+    citation_repair_attempts: int = 1  # spec §6.7: one repair for an unverified citation
+    retrieval_top_k: int = 4  # pages passed to the model per requirement or criterion
     price_deviation_pct: float = 40.0
 
     # LLM reliability
@@ -67,6 +69,7 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 60.0
     llm_temperature: float = 0.0
     llm_max_output_tokens: int = 4096
+    llm_max_calls_per_minute: int = 0  # 0 = no client-side limit (set for free-tier keys)
     breaker_failures: int = 3
     breaker_cooldown_s: float = 60.0
     cache_enabled: bool = True
