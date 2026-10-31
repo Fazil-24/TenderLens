@@ -423,6 +423,50 @@ PII tokens are restored in the `.docx` only (an authorised local document); the 
 everything sent to a model stay tokenised. The fixed notice and the decision line state that
 award decisions rest with the committee.
 
+## ADR-036: One service layer for officer actions
+`core/service.py` owns everything an officer changes: `decide` (approve / override), `edit_criteria`,
+the review queue, run health and display helpers. The API and UI call it; the pipeline and memo
+modules stay as they were. Rules enforced once, there:
+- An override needs an officer, a reason and a valid new value (verdict, score in range, or
+  `DISMISSED` for a risk) that differs from the current one. An approval needs an answer to
+  approve: a finding the system could not answer (no verdict/score) can only be overridden.
+- A decision updates the stored finding (status, and verdict/score on override), writes an
+  `overrides` row (who, old, new, reason, time) and a hash-chained audit event.
+- The audit event holds the reason **tokenised** (the trail outlives a purge and holds
+  tokenised text only); the overrides table keeps what the officer typed. The officer is a
+  free-text handle; PII in it is not detected, so use a user id, not a full name.
+- Approved and overridden items survive a re-run (`replace_findings`, `replace_risks`).
+- Criteria edits create a new version, restricted to names, descriptions, weights, maximum scores,
+  guidance and the deadline; weights must still sum to 100. Adding or removing a criterion is not
+  offered: every criterion carries a verified RFP citation, which a hand-typed one could not.
+  Nothing is re-evaluated automatically; the UI says to run again.
+
+## ADR-037: API
+`create_app()` (run with `uvicorn --factory`) exposes the endpoints of spec §14 plus
+`POST /findings/{id}/approve`. Responses carry tokenised text. A run is synchronous (a POC with up
+to 5 bids; queue-based workers are in PRODUCTION_PATH). `DataError` maps to 404 (unknown ids) or
+422; there is no authentication (out of scope, listed in PRODUCTION_PATH).
+
+## ADR-038: UI
+Streamlit, one page per spec §13 item (Upload, Criteria, Review queue, Compliance matrix, Scores,
+Risks, Memo, Run health). The committee notice is always on screen. PII tokens are restored in the
+UI only. A citation is an expander showing the page text with the quote highlighted (exact match,
+else best fuzzy alignment) and its verification status, scan confidence and page flags. Queue and
+tables are ordered by kind and bid id, never by score or price. The online model is a checkbox,
+off when `TENDERLENS_OFFLINE=1`, because it sends tokenised text to the provider. Tested headlessly
+with `streamlit.testing` (no new dependency); file-upload widgets cannot be driven by that harness,
+so ingestion is tested through the API and the shared service.
+
+## Deviations from the spec (phase 7)
+- **New file:** `core/service.py` (the spec names a shared service layer but not a module).
+- **Extra endpoint:** `POST /findings/{id}/approve` (spec §13.7 needs approval; §14 lists only override).
+- **Pipeline:** `run_evaluation` takes an optional `progress` callback and `prepare_criteria` builds
+  the criteria alone, so they can be edited before bids are evaluated (spec §13.2).
+- **Makefile:** `make api` uses `--factory tenderlens.api.app:create_app` (no import-time database).
+- **Criteria editing is limited** as described in ADR-036.
+- **Not tested by click:** the file-upload widget (harness limit); a real browser pass is part of
+  the phase 9 screenshots.
+
 ## Deviations from the spec (phase 6)
 - **New files not in the spec's layout:** `core/verify/award.py` (spec lists the guard under the
   memo step; it lives with the other verifiers), `core/aggregate.py` is as specified.

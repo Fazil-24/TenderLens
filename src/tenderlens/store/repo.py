@@ -17,6 +17,7 @@ from tenderlens.core.models import (
     Document,
     DocumentRole,
     FindingStatus,
+    Override,
     Page,
     PageFlag,
     PageSource,
@@ -292,6 +293,68 @@ def list_risks(session: Session, tender_id: str, bid_id: str | None = None) -> l
         query = query.where(RiskRow.bid_id == bid_id)
     rows = session.exec(query.order_by(col(RiskRow.id)))
     return [RiskFlag.model_validate(row.payload) for row in rows]
+
+
+# ------------------------------------------------------------------ officer decisions
+ReviewItem = ComplianceFinding | ScoreFinding | RiskFlag
+RISK = "RISK"
+
+
+def get_item(session: Session, item_id: str) -> tuple[str, ReviewItem] | None:
+    """Find a compliance finding, score finding or risk by id: ``(kind, item)``."""
+    row = session.get(FindingRow, item_id)
+    if row is not None:
+        if row.kind == COMPLIANCE:
+            return COMPLIANCE, ComplianceFinding.model_validate(row.payload)
+        return SCORE, ScoreFinding.model_validate(row.payload)
+    risk_row = session.get(RiskRow, item_id)
+    if risk_row is not None:
+        return RISK, RiskFlag.model_validate(risk_row.payload)
+    return None
+
+
+def save_item(session: Session, kind: str, item: ReviewItem) -> None:
+    """Write back a finding or risk an officer decided on (status and payload)."""
+    payload = item.model_dump(mode="json")
+    if kind == RISK:
+        risk_row = session.get(RiskRow, item.id)
+        if risk_row is None:
+            raise DataError(f"unknown risk: {item.id}")
+        risk_row.status, risk_row.payload = item.status.value, payload
+        session.add(risk_row)
+    else:
+        row = session.get(FindingRow, item.id)
+        if row is None:
+            raise DataError(f"unknown finding: {item.id}")
+        row.status, row.payload = item.status.value, payload
+        session.add(row)
+    session.flush()
+
+
+def add_override(session: Session, tender_id: str, override: Override) -> None:
+    session.add(
+        OverrideRow(
+            id=override.id, tender_id=tender_id, finding_id=override.finding_id,
+            officer=override.officer, old_value=override.old_value, new_value=override.new_value,
+            reason=override.reason, timestamp=override.timestamp,
+        )
+    )
+    session.flush()
+
+
+def list_overrides(session: Session, tender_id: str) -> list[Override]:
+    rows = session.exec(
+        select(OverrideRow)
+        .where(col(OverrideRow.tender_id) == tender_id)
+        .order_by(col(OverrideRow.timestamp))
+    )
+    return [
+        Override(
+            id=r.id, finding_id=r.finding_id, officer=r.officer, old_value=r.old_value,
+            new_value=r.new_value, reason=r.reason, timestamp=r.timestamp,
+        )
+        for r in rows
+    ]
 
 
 # ------------------------------------------------------------------ tenders

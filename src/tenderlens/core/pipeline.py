@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -33,6 +34,7 @@ from tenderlens.core.models import (
     RiskFlag,
     RunRecord,
     ScoreFinding,
+    new_id,
 )
 from tenderlens.core.routing import route
 from tenderlens.core.steps.compliance import StepOutput, check_compliance
@@ -48,6 +50,8 @@ from tenderlens.pii.vault import PiiVault
 from tenderlens.store import audit, repo
 
 log = get_logger("tenderlens.pipeline")
+
+Progress = Callable[[str, str | None, str], None]
 
 PROMPTS_USED = (
     "criteria_extract", "compliance_check", "score_criterion", "bid_facts", "risk_review",
@@ -158,9 +162,18 @@ def _tally(results: list[LlmResult[Any]]) -> dict[str, int | float]:
 
 
 def run_evaluation(
-    session: Session, settings: Settings, tender_id: str, rebuild_criteria: bool = False
+    session: Session,
+    settings: Settings,
+    tender_id: str,
+    rebuild_criteria: bool = False,
+    progress: Progress | None = None,
 ) -> RunSummary:
-    """Evaluate every bid of a tender. The caller owns the transaction (commit afterwards)."""
+    """Evaluate every bid of a tender. The caller owns the transaction (commit afterwards).
+
+    ``progress(step, bid_id, state)`` is called from the calling thread as the run advances, so a
+    UI can show it; it never affects the result.
+    """
+    notify: Progress = progress or (lambda step, bid, state: None)
     record = RunRecord(tender_id=tender_id, config_snapshot=settings.snapshot())
     lock = threading.RLock()
     recorder = SessionRecorder(session, tender_id, record.run_id, lock)
@@ -196,17 +209,22 @@ def run_evaluation(
                 recorder, results, timings,
             )
 
+            notify("criteria", None, "done")
             for bid_id, doc in tokenised_bids.items():
+                notify("bid", bid_id, "started")
                 outcome = _evaluate_bid(
                     session, settings, runner, criteria, doc, tender_id, bid_id, recorder,
                     results, counters, timings,
                 )
                 outcomes.append(outcome)
+                notify("bid", bid_id, "finished")
 
+            notify("risk", None, "started")
             prices = _risk_phase(
                 session, settings, runner, criteria, tokenised_bids, outcomes, tender_id,
                 recorder, results, timings,
             )
+            notify("risk", None, "done")
     except FatalError as exc:
         # keep the reason in the audit trail even though the caller's transaction will roll back
         audit.append_event(
@@ -237,6 +255,40 @@ def run_evaluation(
          "seconds": record.timings_s["total"]},
     )
     return RunSummary(record, criteria, outcomes, all_counters)
+
+
+def prepare_criteria(
+    session: Session, settings: Settings, tender_id: str, rebuild: bool = False
+) -> CriteriaSet:
+    """Build (or load) only the criteria set, so an officer can edit it before bids are run."""
+    run_id = new_id("run")
+    lock = threading.RLock()
+    recorder = SessionRecorder(session, tender_id, run_id, lock)
+    rfps = repo.list_documents(session, tender_id, DocumentRole.RFP)
+    if len(rfps) != 1:
+        raise DataError(
+            f"tender {tender_id} needs exactly one RFP document, found {len(rfps)}; "
+            "ingest it with `tenderlens ingest --role rfp`"
+        )
+    try:
+        with log_context(run_id=run_id, tender_id=tender_id):
+            vault = PiiVault(session, tender_id, settings)
+            rfp = vault.tokenise_document(rfps[0])
+            runner = LlmRunner(
+                settings, ProviderChain(build_providers(settings), settings), recorder=recorder,
+                cache=ResponseCache(session, tender_id, lock), pii_guard=vault.leaks,
+                tender_id=tender_id, run_id=run_id,
+            )
+            return _criteria(
+                session, settings, runner, rfp, tender_id, rebuild, recorder, [], {}
+            )
+    except FatalError as exc:
+        audit.append_event(
+            session, tender_id, "criteria_failed",
+            {"run_id": run_id, "error": type(exc).__name__, "reason": exc.message[:300]},
+        )
+        session.commit()
+        raise
 
 
 def _risk_phase(

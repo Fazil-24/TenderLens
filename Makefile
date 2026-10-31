@@ -22,4 +22,4 @@ ui:
 	uv run streamlit run src/tenderlens/ui/app.py
 
 api:
-	uv run uvicorn tenderlens.api.app:app --reload
+	uv run uvicorn tenderlens.api.app:create_app --factory --reload

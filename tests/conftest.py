@@ -12,7 +12,7 @@ from sqlalchemy import Engine
 
 from tenderlens.config import Settings, get_settings
 from tenderlens.core.models import Document, DocumentRole
-from tenderlens.core.steps.intake import IntakeStats, extract_document
+from tenderlens.core.steps.intake import IntakeStats, extract_document, ingest_document
 from tenderlens.store.db import init_db, make_engine
 
 
@@ -94,3 +94,57 @@ def scanned_extractions(
     """Real-OCR intake output for three scans: demo bid C (Arabic), an English scan with a
     visible injection, and an Arabic scan with a visible injection. About two minutes."""
     return _extract_many(synthetic_full, truth, ["bid_03", "bid_24", "bid_39"])
+
+
+# ---- an evaluated tender (offline run on three digital bids), copied per test ----
+EVALUATED_BIDS = ("bid_01", "bid_05", "bid_32")  # clean, expired licence, vague commitment
+
+
+class Evaluated:
+    """A private copy of the evaluated tender: settings, engine and tender id."""
+
+    def __init__(self, settings: Settings, engine: Engine, tender_id: str) -> None:
+        self.settings, self.engine, self.tender = settings, engine, tender_id
+
+
+@pytest.fixture(scope="session")
+def evaluated_template(
+    tmp_path_factory: pytest.TempPathFactory, synthetic_full: Path, truth: dict[str, Any]
+) -> tuple[Path, str]:
+    from tenderlens.core.pipeline import run_evaluation
+    from tenderlens.store import repo
+    from tenderlens.store.db import session_scope
+
+    data_dir = tmp_path_factory.mktemp("evaluated_template")
+    settings = Settings(offline=True, data_dir=data_dir)
+    engine = make_engine(settings)
+    init_db(engine)
+    with session_scope(engine) as session:
+        tender = repo.create_tender(session, "Evaluated tender")
+        tender_id = tender.id
+        ingest_document(
+            session, settings, tender_id, DocumentRole.RFP,
+            (synthetic_full / "rfp.pdf").read_bytes(), "rfp.pdf",
+        )
+        for bid in EVALUATED_BIDS:
+            ingest_document(
+                session, settings, tender_id, DocumentRole.BID,
+                (synthetic_full / truth["bids"][bid]["file"]).read_bytes(), f"{bid}.pdf", bid,
+            )
+    with session_scope(engine) as session:
+        run_evaluation(session, settings, tender_id)
+    engine.dispose()
+    return data_dir, tender_id
+
+
+@pytest.fixture
+def evaluated(evaluated_template: tuple[Path, str], tmp_path: Path) -> Iterator[Evaluated]:
+    import shutil
+
+    template, tender_id = evaluated_template
+    data_dir = tmp_path / "evaluated"
+    shutil.copytree(template, data_dir)
+    settings = Settings(offline=True, data_dir=data_dir)
+    engine = make_engine(settings)
+    yield Evaluated(settings, engine, tender_id)
+    engine.dispose()
