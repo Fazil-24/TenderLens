@@ -508,6 +508,30 @@ queue until it is dismissed separately.
 The full test run also found a stale phase-0 test that expected `tenderlens eval` to be a stub and
 therefore started a real evaluation (hours); it now checks that no command is a placeholder.
 
+## ADR-042: Batched judgments for call-limited keys
+Per-item judging costs about 13 model calls per bid (4 compliance, 7 scoring, prices and dates,
+risk review). The free Gemini tier on the key in use allows about 20 requests per day per model, so
+even three bids did not fit one day. `TENDERLENS_BATCH_JUDGMENTS=1` (`--batch` on `run` and
+`eval`) sends one call per bid for all requirements (`compliance_batch`) and one for all
+criteria (`score_batch`): **4 calls per bid** (with prices/dates and risk review), plus 1 for the
+criteria and 1 for the memo. Three bids need 14 calls, seven need 30.
+- It is off by default: the per-item path is the spec's design (one criterion at a time) and the
+  one the eval gates were set for. The batched path is an opt-in trade of some focus for calls.
+- Each call sends the **whole bid** (no retrieval), which also makes `NOT_FOUND` believable
+  without a second pass; input tokens per bid rise, calls fall.
+- Validation is the same as per item, plus: exactly one result per requirement or criterion (a
+  missing, duplicate or unknown id is a repair message), and per-item quote and score checks with
+  the item id in the message. If repair is exhausted every item of the call is `NEEDS_REVIEW`
+  with the errors: fail visible, not partial guesses.
+- First live run (3 demo bids, Gemini 2.5 Flash): the Arabic scan's scoring answer was cut off at
+  the 4096-token output limit three times (all seven scores went to review). Fixed by raising
+  the default limit to 8192 and asking for one or two single-line quotes; `score_batch` is v2.
+- Measured live: see `docs/EVALS.md`. Seven bids at 30 calls still exceed one model's daily free
+  quota; the provider chain can add sibling models, each with its own quota (ADR-030).
+Also fixed on the way: a run that printed an error line containing Arabic crashed on a legacy
+Windows console encoding after the results were stored; the CLI now replaces unencodable
+characters.
+
 ## Deviations from the spec (phase 9)
 - **Extra command:** `tenderlens demo` (and `make demo`), to meet "a new user runs the demo in
   under 10 minutes".

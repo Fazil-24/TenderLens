@@ -41,6 +41,7 @@ def render(
         f"{', '.join(meta['groups'])}",
         f"- Prompts: {', '.join(f'{k} v{v}' for k, v in sorted(meta['prompts'].items()))}",
         f"- Cache: {'on' if meta['use_cache'] else 'off'}; elapsed {meta['elapsed_s']:.0f} s",
+        f"- Calls: {'batched (4 per bid)' if meta.get('batch') else 'one per requirement and criterion (13 per bid)'}",
         f"- Gate: **{'PASS' if passed else 'FAIL'}**",
         "",
     ]

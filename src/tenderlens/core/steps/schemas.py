@@ -45,6 +45,26 @@ class ScoreAnswer(BaseModel):
     confidence: float = Field(ge=0, le=1, description="0 to 1: how sure you are of the score")
 
 
+class ComplianceItem(ComplianceAnswer):
+    requirement_id: str = Field(description="The requirement id from the task, e.g. M1")
+
+
+class ComplianceBatch(BaseModel):
+    """One answer per mandatory requirement, from a single call (``batch_judgments``)."""
+
+    items: list[ComplianceItem]
+
+
+class ScoreItem(ScoreAnswer):
+    criterion_id: str = Field(description="The criterion id from the task, e.g. T1")
+
+
+class ScoreBatch(BaseModel):
+    """One score per weighted criterion, from a single call (``batch_judgments``)."""
+
+    scores: list[ScoreItem]
+
+
 class MandatoryDraft(BaseModel):
     id: str = Field(description="The requirement id used in the RFP, e.g. M1")
     name: str

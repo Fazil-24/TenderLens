@@ -26,7 +26,7 @@ from evals.metrics import BidObs, CaseObs, Results, compute
 from evals.report import render, stamp
 from tenderlens.config import Settings, get_settings
 from tenderlens.core.models import DocumentRole
-from tenderlens.core.pipeline import PROMPTS_USED, run_evaluation
+from tenderlens.core.pipeline import prompts_used, run_evaluation
 from tenderlens.core.steps.intake import ingest_document
 from tenderlens.core.steps.memo import generate_memo, render_text
 from tenderlens.llm.prompting import load_prompt
@@ -165,10 +165,11 @@ def evaluate(
         )
         observed, models = run_cases(eval_settings, root, truth, cases)
     results = compute(truth, observed, settings.price_deviation_pct)
-    versions = {pid: str(load_prompt(pid).version) for pid in (*PROMPTS_USED, "memo_summary")}
+    versions = {pid: str(load_prompt(pid).version) for pid in (*prompts_used(settings), "memo_summary")}
     meta = {
         "generated": stamp(), "offline": settings.offline, "models": models, "seed": truth["seed"],
         "groups": list(cases), "prompts": versions, "use_cache": use_cache,
+        "batch": settings.batch_judgments,
         "elapsed_s": time.perf_counter() - began,
     }
     return results, thresholds, meta
@@ -199,6 +200,10 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--offline", action="store_true", help="rule-based stand-in, no network")
     mode.add_argument("--online", action="store_true", help="send tokenised text to the provider")
     parser.add_argument("--use-cache", action="store_true", help="reuse cached model answers")
+    parser.add_argument(
+        "--batch", action="store_true",
+        help="one call per bid for all requirements and one for all criteria (4 calls per bid)",
+    )
     parser.add_argument("--thresholds", type=Path, default=DEFAULT_THRESHOLDS)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_REPORTS)
     args = parser.parse_args(argv)
@@ -206,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
     settings = get_settings()
     if args.offline or args.online:
         settings = settings.model_copy(update={"offline": args.offline})
+    if args.batch:
+        settings = settings.model_copy(update={"batch_judgments": True})
     groups = [g.strip() for g in args.groups.split(",")] if args.groups else None
     results, thresholds, meta = evaluate(
         settings, args.data, groups, args.use_cache, args.thresholds

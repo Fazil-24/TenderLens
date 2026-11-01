@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     confidence_threshold: float = 0.7
     citation_repair_attempts: int = 1  # spec §6.7: one repair for an unverified citation
     retrieval_top_k: int = 4  # pages passed to the model per requirement or criterion
+    # one model call per bid for all requirements and one for all criteria (4 calls per bid in
+    # total instead of 13), sending the whole bid; for free-tier keys with a daily call quota
+    batch_judgments: bool = False
     price_deviation_pct: float = 40.0
 
     # LLM reliability
@@ -68,7 +71,7 @@ class Settings(BaseSettings):
     repair_max_attempts: int = 2
     llm_timeout_s: float = 60.0
     llm_temperature: float = 0.0
-    llm_max_output_tokens: int = 4096
+    llm_max_output_tokens: int = 8192
     llm_max_calls_per_minute: int = 0  # 0 = no client-side limit (set for free-tier keys)
     breaker_failures: int = 3
     breaker_cooldown_s: float = 60.0

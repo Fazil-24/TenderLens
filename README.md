@@ -48,6 +48,12 @@ model quality; its scores in particular are poor. To use a real model, put a key
 (`GOOGLE_API_KEY` for Gemini, or OpenAI / Ollama), set `TENDERLENS_OFFLINE=0` and run
 `uv run tenderlens run <tender_id> --online`. Online runs send **tokenised** text to the provider.
 
+**Free-tier keys:** a bid normally costs about 13 model calls, and the free Gemini tier allows about 20
+requests a day per model. Add `--batch` (or `TENDERLENS_BATCH_JUDGMENTS=1`) for 4 calls per bid: the
+3-bid demo needs 14 calls, and its evaluation took 104 s on a free key (reading the scan adds a minute or so). Seven bids need about 30, so
+list a second model in `TENDERLENS_PROVIDER_CHAIN` (for example `["gemini:gemini-3.1-flash-lite",
+"gemini:gemini-flash-latest"]`; each model has its own quota). See ADR-042.
+
 ### Tesseract (for scanned bids)
 
 | System | Install |

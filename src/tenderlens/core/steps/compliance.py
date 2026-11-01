@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from tenderlens.config import Settings
 from tenderlens.core.models import (
@@ -22,7 +23,7 @@ from tenderlens.core.models import (
 )
 from tenderlens.core.retrieval import SectionIndex, format_passages
 from tenderlens.core.routing import route
-from tenderlens.core.steps.schemas import ComplianceAnswer
+from tenderlens.core.steps.schemas import ComplianceAnswer, ComplianceBatch
 from tenderlens.core.verify.citations import Citation, citation_errors, verify_citations
 from tenderlens.llm.prompting import load_prompt
 from tenderlens.llm.runner import LlmResult, LlmRunner
@@ -37,7 +38,7 @@ class StepOutput:
     """A step's findings and the model calls that produced them (for the run record)."""
 
     findings: list[ComplianceFinding] = field(default_factory=list)
-    results: list[LlmResult[ComplianceAnswer]] = field(default_factory=list)
+    results: list[LlmResult[Any]] = field(default_factory=list)
     whole_bid_searches: int = 0
 
 
@@ -81,11 +82,19 @@ def _finding(
     item: MandatoryItem, result: LlmResult[ComplianceAnswer], doc: Document, settings: Settings,
     tender_id: str, bid_id: str,
 ) -> ComplianceFinding:
-    answer = result.value
+    return _build(
+        item, result.value, result.ok, result.errors or ["no answer"], doc, settings, tender_id,
+        bid_id,
+    )
+
+
+def _build(
+    item: MandatoryItem, answer: ComplianceAnswer | None, ok: bool, errors: list[str],
+    doc: Document, settings: Settings, tender_id: str, bid_id: str,
+) -> ComplianceFinding:
     if answer is None:
         status, reasons = route(
-            confidence=0.0, evidence=[], pages=doc.pages, settings=settings,
-            answer_errors=result.errors or ["no answer"],
+            confidence=0.0, evidence=[], pages=doc.pages, settings=settings, answer_errors=errors,
         )
         return ComplianceFinding(
             tender_id=tender_id, bid_id=bid_id, item_id=item.id, verdict=None, confidence=0.0,
@@ -96,7 +105,7 @@ def _finding(
     )
     status, reasons = route(
         confidence=answer.confidence, evidence=evidence, pages=doc.pages, settings=settings,
-        answer_errors=[] if result.ok else result.errors, verdict=answer.verdict,
+        answer_errors=[] if ok else errors, verdict=answer.verdict,
         needs_evidence=answer.verdict in (Verdict.PASS, Verdict.FAIL),
     )
     return ComplianceFinding(
@@ -106,11 +115,76 @@ def _finding(
     )
 
 
+def requirements_text(criteria: CriteriaSet) -> str:
+    """The requirement list of the batched prompt (also read by the offline stand-in)."""
+    return "\n\n".join(
+        f"Requirement {m.id}: {m.name}\nWhat the RFP requires: {m.description}"
+        for m in criteria.mandatory
+    )
+
+
+def _batch_validator(
+    doc: Document, settings: Settings, ids: list[str]
+) -> Callable[[ComplianceBatch], list[str]]:
+    single = _validator(doc, settings)
+
+    def check(batch: ComplianceBatch) -> list[str]:
+        errors: list[str] = []
+        given = [i.requirement_id for i in batch.items]
+        missing = [i for i in ids if i not in given]
+        extra = sorted({i for i in given if i not in ids})
+        repeated = sorted({i for i in given if given.count(i) > 1})
+        if missing:
+            errors.append(f"no result for requirement(s) {missing}; give exactly one for each")
+        if extra:
+            errors.append(f"unknown requirement id(s) {extra}; use only {ids}")
+        if repeated:
+            errors.append(f"requirement(s) {repeated} appear more than once")
+        for item in batch.items:
+            errors.extend(f"{item.requirement_id}: {e}" for e in single(item))
+        return errors
+
+    return check
+
+
+def _check_batch(
+    runner: LlmRunner, doc: Document, criteria: CriteriaSet, settings: Settings,
+    tender_id: str, bid_id: str,
+) -> StepOutput:
+    """One call for every requirement of the bid, over the whole bid (NOT_FOUND is believable)."""
+    deadline = criteria.bid_deadline.isoformat() if criteria.bid_deadline else "not stated"
+    ids = [m.id for m in criteria.mandatory]
+    result = runner.run(
+        load_prompt("compliance_batch"),
+        ComplianceBatch,
+        step=STEP,
+        bid_id=bid_id,
+        trusted={"bid_deadline": deadline, "requirements": requirements_text(criteria)},
+        untrusted={"bid_text": format_passages(SectionIndex(doc).passages)},
+        validators=[_batch_validator(doc, settings, ids)],
+        max_repairs=settings.repair_max_attempts,
+    )
+    answers = {i.requirement_id: i for i in result.value.items} if result.value else {}
+    out = StepOutput(results=[result])
+    for item in criteria.mandatory:
+        answer = answers.get(item.id)
+        errors = result.errors or [f"the model gave no result for {item.id}"]
+        out.findings.append(
+            _build(
+                item, answer, result.ok and answer is not None, errors, doc, settings,
+                tender_id, bid_id,
+            )
+        )
+    return out
+
+
 def check_compliance(
     runner: LlmRunner, doc: Document, criteria: CriteriaSet, settings: Settings,
     tender_id: str, bid_id: str,
 ) -> StepOutput:
     """Verdicts for every mandatory item of one bid (``doc`` is the tokenised bid)."""
+    if settings.batch_judgments:
+        return _check_batch(runner, doc, criteria, settings, tender_id, bid_id)
     index = SectionIndex(doc)
     everything = index.passages
     deadline = criteria.bid_deadline.isoformat() if criteria.bid_deadline else "not stated"

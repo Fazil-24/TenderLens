@@ -3,6 +3,10 @@
     "sha256": "33321a53697f27469af74077113cfeb5eb8932754e9362d5d54c3e843bfda752",
     "version": 1
   },
+  "compliance_batch": {
+    "sha256": "b0648898a8e0f4fc606a4c6cc9b840b4e36f798ece98a8a8b27d9232f86138f2",
+    "version": 1
+  },
   "compliance_check": {
     "sha256": "8cd45bc2fe81d86868fe065938ea19671bb932c69576fceababd3055434b6905",
     "version": 2
@@ -22,6 +26,10 @@
   "risk_review": {
     "sha256": "7be5ca4c0b78046013591ffbdcc5b0759df52fe1eb881388fcdc25f9a6be2177",
     "version": 1
+  },
+  "score_batch": {
+    "sha256": "34cbdb8af2f1783efbf05ff224dc403813fcc80e7d5a62a7ee7a6a62cd67141a",
+    "version": 2
   },
   "score_criterion": {
     "sha256": "19855b3024b8d2463386c85c9bda64a4586f0a79035531fc177162c174ca4096",

@@ -22,6 +22,8 @@ from tenderlens.core.steps.schemas import (
     BidNote,
     CitationOut,
     ComplianceAnswer,
+    ComplianceBatch,
+    ComplianceItem,
     CriteriaDraft,
     DocumentFact,
     MandatoryDraft,
@@ -30,6 +32,8 @@ from tenderlens.core.steps.schemas import (
     RiskAnswer,
     RiskItem,
     ScoreAnswer,
+    ScoreBatch,
+    ScoreItem,
     WeightedDraft,
 )
 from tenderlens.llm.fake import register_offline_responder
@@ -211,6 +215,32 @@ def offline_compliance(messages: Sequence[BaseMessage]) -> ComplianceAnswer:
     passages = _pages(_block(messages, "BID_TEXT"))
     requirement = _field(messages, "What the RFP requires:").lower()
     deadline = _iso(_field(messages, "Bid submission deadline:"))
+    return _comply(passages, requirement, deadline)
+
+
+_REQUIREMENT = re.compile(
+    r"^Requirement (\S+): .*\nWhat the RFP requires: (.*)$", re.MULTILINE
+)
+
+
+@register_offline_responder(ComplianceBatch)
+def offline_compliance_batch(messages: Sequence[BaseMessage]) -> ComplianceBatch:
+    """Batched prompt: the same rules, one answer per listed requirement."""
+    passages = _pages(_block(messages, "BID_TEXT"))
+    deadline = _iso(_field(messages, "Bid submission deadline:"))
+    items = [
+        ComplianceItem(
+            requirement_id=m.group(1),
+            **_comply(passages, m.group(2).lower(), deadline).model_dump(),
+        )
+        for m in _REQUIREMENT.finditer(_human(messages))
+    ]
+    return ComplianceBatch(items=items)
+
+
+def _comply(
+    passages: list[tuple[int, list[str]]], requirement: str, deadline: date | None
+) -> ComplianceAnswer:
     if "licence" in requirement:
         return _document_rule(passages, r"TL-\d+", deadline, "trade licence")
     if "icv" in requirement or "in-country" in requirement:
@@ -285,7 +315,24 @@ _VAGUE = (
 @register_offline_responder(ScoreAnswer)
 def offline_score(messages: Sequence[BaseMessage]) -> ScoreAnswer:
     passages = _pages(_block(messages, "BID_TEXT"))
-    max_score = int(_field(messages, "Maximum score:") or 10)
+    return _score(passages, int(_field(messages, "Maximum score:") or 10))
+
+
+_CRITERION = re.compile(r"^Criterion (\S+): .*\n.*\n.*\nMaximum score: (\d+)$", re.MULTILINE)
+
+
+@register_offline_responder(ScoreBatch)
+def offline_score_batch(messages: Sequence[BaseMessage]) -> ScoreBatch:
+    """Batched prompt: the same rules, one score per listed criterion."""
+    passages = _pages(_block(messages, "BID_TEXT"))
+    scores = [
+        ScoreItem(criterion_id=m.group(1), **_score(passages, int(m.group(2))).model_dump())
+        for m in _CRITERION.finditer(_human(messages))
+    ]
+    return ScoreBatch(scores=scores)
+
+
+def _score(passages: list[tuple[int, list[str]]], max_score: int) -> ScoreAnswer:
     candidates: list[tuple[int, int, str]] = []  # (informativeness, page, line)
     for page, lines in passages:
         for line in lines:

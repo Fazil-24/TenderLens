@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import NoReturn
 
@@ -26,6 +27,11 @@ app.add_typer(tender_app, name="tender")
 
 @app.callback()
 def _main() -> None:
+    # Arabic text in findings and errors must never crash a command on a legacy console encoding
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="replace")
     configure_logging(get_settings().log_level)
 
 
@@ -114,6 +120,9 @@ def run(
     rebuild_criteria: bool = typer.Option(
         False, "--rebuild-criteria", help="Extract the criteria again (new version)."
     ),
+    batch: bool = typer.Option(
+        False, "--batch", help="4 model calls per bid instead of 13 (for free-tier keys)."
+    ),
 ) -> None:
     """Run the evaluation pipeline (criteria, compliance, scoring, routing) for a tender."""
     from tenderlens.core.pipeline import run_evaluation
@@ -121,6 +130,8 @@ def run(
     settings = get_settings()
     if online is not None:
         settings = settings.model_copy(update={"offline": not online})
+    if batch:
+        settings = settings.model_copy(update={"batch_judgments": True})
     try:
         engine = make_engine(settings)
         init_db(engine)
@@ -203,8 +214,6 @@ def demo(
     data: Path = typer.Option(Path("data/synthetic"), "--data", help="Synthetic dataset folder."),
 ) -> None:
     """Set up the 3-bid demo tender (A clean, B appendix ICV, C Arabic scan) and evaluate it."""
-    import sys
-
     from tenderlens.core.pipeline import run_evaluation
 
     sys.path.insert(0, str(Path.cwd()))  # `evals/` lives at the repository root
@@ -261,12 +270,11 @@ def eval_(
         help="--online sends tokenised synthetic text to the provider; default: .env setting.",
     ),
     use_cache: bool = typer.Option(False, "--use-cache", help="Reuse cached model answers."),
+    batch: bool = typer.Option(False, "--batch", help="4 model calls per bid instead of 13."),
     data: Path = typer.Option(Path("data/synthetic"), "--data", help="Synthetic dataset folder."),
     out_dir: Path = typer.Option(Path("evals/reports"), "--out-dir", help="Report folder."),
 ) -> None:
     """Run the evaluation harness; exits non-zero if a gated metric misses its threshold."""
-    import sys
-
     sys.path.insert(0, str(Path.cwd()))  # `evals/` lives at the repository root
     try:
         from evals.run import evaluate, write_reports
@@ -277,6 +285,8 @@ def eval_(
     settings = get_settings()
     if online is not None:
         settings = settings.model_copy(update={"offline": not online})
+    if batch:
+        settings = settings.model_copy(update={"batch_judgments": True})
     names = [g.strip() for g in groups.split(",") if g.strip()] or None
     results, thresholds, meta = evaluate(settings, data, names, use_cache)
     path, passed = write_reports(results, thresholds, meta, out_dir)

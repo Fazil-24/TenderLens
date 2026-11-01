@@ -71,7 +71,31 @@ Gate: **fail**. What the numbers say:
   does not list; the ones named in the report are `NOT_FOUND` verdicts on scanned bids that became
   missing-document risks, one price outlier, and injection flags counted twice on some bids.
 
-### Online run
+### Online run: 3 demo bids, batched, free-tier Gemini (2026-11-01)
+
+The only online measurement so far, and small: three bids, so read it as a smoke test, not a rate.
+Settings: `--batch` (ADR-042), models `gemini-3.1-flash-lite` then `gemini-flash-latest`, 8 calls per
+minute, tokenised synthetic text only, criteria already built. (A first batched run on `gemini-2.5-flash`, 16 calls, exposed the
+output-token limit on the Arabic scan and lost its connection partway; the numbers below are from
+the re-run after the fix.)
+
+| Measure | Result |
+|---|---|
+| Model calls (3 bids) | 13, with 0 retries and 1 repair; 39.5k tokens in, 7.6k out |
+| Time | 104 s for the run (compliance and scoring about 12-17 s per bid, risk review 51 s) |
+| Mandatory verdicts vs truth | 11 of 12; the miss (bid C, an OCR-damaged licence expiry) went to review |
+| Wrong verdicts accepted without review | 0 |
+| Citations verified | 51 of 51 |
+| Scores inside the reference band | 18 of 21 (86%); 2 of the 3 misses were auto-accepted (bid B: T1 scored 4 vs band 5-7, C1 scored 10 vs band 1-4) |
+| Risks | bid C: missing-document risk (from the miss above) and one model-found contradiction, both left for review; **C's abnormally low price was not flagged**: the model could not copy the price table from the scan accurately, the numbers failed the "must be printed on the page" check, so no price was recorded for C and the failure is listed on the run |
+
+What this shows: the batched path works on a free key in under two minutes for three bids, keeps the
+fail-visible behaviour, and on this small sample scores far better than the offline stand-in. What it
+does not show: a rate (n = 3), that batching is as good as per-item judging (not compared), or
+anything about the full set. A wrong score (B's C1) was again accepted without review: routing does
+not catch implausible scores.
+
+### Online run on the full set
 
 **Not run at this size.** The full set needs about 530 model calls; the free-tier key available
 allows about 20 per day per model. The only online measurement is the 3-bid demo set recorded in

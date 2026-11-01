@@ -56,6 +56,14 @@ Progress = Callable[[str, str | None, str], None]
 PROMPTS_USED = (
     "criteria_extract", "compliance_check", "score_criterion", "bid_facts", "risk_review",
 )
+BATCH_PROMPTS = {"compliance_check": "compliance_batch", "score_criterion": "score_batch"}
+
+
+def prompts_used(settings: Settings) -> tuple[str, ...]:
+    """The prompts a run uses: the batched ones replace the per-item ones when enabled."""
+    if not settings.batch_judgments:
+        return PROMPTS_USED
+    return tuple(BATCH_PROMPTS.get(p, p) for p in PROMPTS_USED)
 
 
 @dataclass
@@ -189,7 +197,7 @@ def run_evaluation(
             recorder.audit(
                 "run_started",
                 {"bids": [b.bid_id for b in bids], "offline": settings.offline,
-                 "prompts": list(PROMPTS_USED)},
+                 "prompts": list(prompts_used(settings))},
             )
 
             vault = PiiVault(session, tender_id, settings)
@@ -241,7 +249,7 @@ def run_evaluation(
         "input": int(tally["input_tokens"]), "output": int(tally["output_tokens"]),
     }
     record.cost_estimate_usd = float(tally["cost_usd"])
-    record.prompt_versions = _prompt_versions()
+    record.prompt_versions = _prompt_versions(settings)
     all_counters = {**{k: int(v) for k, v in tally.items() if k != "cost_usd"}, **counters}
     repo.save_run(
         session, record,
@@ -346,10 +354,10 @@ def _risk_phase(
     return prices
 
 
-def _prompt_versions() -> dict[str, str]:
+def _prompt_versions(settings: Settings) -> dict[str, str]:
     from tenderlens.llm.prompting import load_prompt
 
-    return {pid: str(load_prompt(pid).version) for pid in PROMPTS_USED}
+    return {pid: str(load_prompt(pid).version) for pid in prompts_used(settings)}
 
 
 def _criteria(
