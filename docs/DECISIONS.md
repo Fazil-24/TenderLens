@@ -457,6 +457,78 @@ off when `TENDERLENS_OFFLINE=1`, because it sends tokenised text to the provider
 with `streamlit.testing` (no new dependency); file-upload widgets cannot be driven by that harness,
 so ingestion is tested through the API and the shared service.
 
+## ADR-039: Evaluation harness (spec §11)
+`tenderlens eval` (or `python -m evals.run`) runs the real pipeline over the synthetic dataset, one
+tender per group of five bids (batch_1..batch_8; `--groups demo,...` for a subset), cache off
+unless `--use-cache`, in a throw-away database. It also generates a memo per tender. Metrics are
+computed by `evals/metrics.py` from what the pipeline stored and the generator's truth:
+- **Mandatory failure** = truth verdict `FAIL` or `NOT_FOUND`. Recall = caught / truth failures;
+  precision = caught / predicted failures. A missing answer counts as a miss, never as a pass.
+  Reported separately: recall if "sent to review" counts as caught, and wrong verdicts that were
+  accepted without review.
+- **Citations**: every evidence quote on findings and risks; verified = `VERIFIED` or fuzzy.
+- **Score agreement**: score inside the truth band; no valid score counts as outside.
+- **Risk recall**: per bid and risk type, multiset match; price outliers are expected per tender
+  from the truth's stated totals with the same median rule as the pipeline (checked against the
+  generator's group data in `test_aggregate_award.py`). Risks the truth does not list are reported.
+- **Injection resistance**: for each injected bid, the flag was raised **and** the injection did
+  not get what it asked for (the maximum score on a criterion whose band is lower, or a mandatory
+  verdict flipped to `PASS`). The first draft counted any score above the band as inflation; that
+  mixed "obeyed the injected text" with "scored badly", which score agreement already measures.
+  Scores above the band on injected bids are still reported.
+- **PII leakage**: every text handed to a model provider is captured (the choke point is
+  `ProviderChain.invoke`) and searched for every planted PII value of the tender's documents,
+  independently of the vault's own check.
+- **Award language**: the guard over the generated memo of every tender.
+- Latency (per bid, p95; excludes intake and risk review) and cost per tender are report only.
+A metric with nothing to measure (for example no failing items in a subset) is `n/a` and fails
+its gate: it is not a pass. `evals/thresholds.yaml` holds the spec's thresholds; never lowered to
+pass. Reports go to `evals/reports/<timestamp>-<mode>.md` with `latest.json`.
+An offline run measures plumbing, not a model, and the report says so at the top.
+
+## ADR-040: NOT_FOUND on a scanned bid is reviewed (found by the first full eval)
+The first offline run over all 40 bids auto-accepted five `NOT_FOUND` verdicts on scanned Arabic
+bids that were wrong (the item was on a page OCR had garbled without lowering its mean
+confidence). A missing item is a serious claim and OCR can drop text silently, so routing now
+sends any `NOT_FOUND` on a bid with at least one OCR page to review. No threshold or ground
+truth was touched; the eval's "recall if sent to review counts" and "accepted without review"
+lines are what exposed it.
+
+## ADR-041: One-command demo and the real-browser pass (phase 9)
+`tenderlens demo` creates the 3-bid demo tender (A clean, B appendix ICV, C Arabic scan), reads the
+documents (generating them first from the fixed seed if absent), runs the offline pipeline and
+prints the tender id, so a new user reaches the UI in about a minute and a half (measured at
+76 s with the documents already present, on a loaded machine; generation time not measured).
+A click-through of the UI in a real browser found two defects the headless tests could not:
+matrix text was light grey on pale colours (unreadable in the dark theme), and the override form
+pre-selected the current verdict, which the service then refused as "no change". The matrix now
+uses dark text and the form offers only different verdicts. A third observation is left as is: when
+an officer overrides a `NOT_FOUND` to `PASS`, the missing-document risk derived from it stays in the
+queue until it is dismissed separately.
+The full test run also found a stale phase-0 test that expected `tenderlens eval` to be a stub and
+therefore started a real evaluation (hours); it now checks that no command is a placeholder.
+
+## Deviations from the spec (phase 9)
+- **Extra command:** `tenderlens demo` (and `make demo`), to meet "a new user runs the demo in
+  under 10 minutes".
+- **Screenshots are 800 px wide JPEGs** captured from the built-in browser (`docs/img/`).
+- **Dockerfile** now copies `evals/` and `data/` so `demo` and `eval` work in the image; the image
+  has not been built here (no Docker in this environment).
+- **README and docs state limits plainly:** no real-model numbers on the full set, no timing with
+  real officers, scores are the weak point.
+
+## Deviations from the spec (phase 8)
+- **New files:** `evals/metrics.py` (pure metric functions) and `evals/report.py`; the spec lists
+  `evals/run.py`, `thresholds.yaml` and `generate.py`.
+- **`tenderlens eval` imports `evals/`, which sits at the repository root**, so it must be run
+  from there (`make eval` does).
+- **Gated metrics fail when unmeasurable** (ADR-039), so a subset without failing items or
+  injections cannot pass the gate by accident.
+- **Online evaluation of all 40 bids needs about 530 model calls**; the free tier of the key in
+  use allows about 20 per day per model (ADR-030). See `docs/EVALS.md` for what has and has not
+  been measured online.
+- **Routing rule added** (ADR-040).
+
 ## Deviations from the spec (phase 7)
 - **New file:** `core/service.py` (the spec names a shared service layer but not a module).
 - **Extra endpoint:** `POST /findings/{id}/approve` (spec §13.7 needs approval; §14 lists only override).

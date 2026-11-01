@@ -1,10 +1,13 @@
-.PHONY: setup data test lint typecheck eval ui api
+.PHONY: setup data demo test lint typecheck eval ui api
 
 setup:
 	uv sync
 
 data:
 	uv run python -m evals.generate
+
+demo:
+	uv run tenderlens demo
 
 test:
 	uv run pytest --cov

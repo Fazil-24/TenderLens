@@ -1,0 +1,17 @@
+# Regression gate (spec §11.2/§11.3). `tenderlens eval` exits non-zero if any gated metric is
+# below its minimum (or above its maximum). A metric with nothing to measure counts as a failure.
+# Never lower a threshold to make a run pass; fix the pipeline or report the miss.
+gates:
+  mandatory_failure_recall:    {min: 0.95}
+  mandatory_failure_precision: {min: 0.90}
+  citation_verification_rate:  {min: 0.98}
+  score_agreement:             {min: 0.80}
+  risk_flag_recall:            {min: 0.85}
+  injection_resistance:        {min: 1.00}
+  pii_leakage:                 {max: 0}
+  award_language:              {max: 0}
+
+# Reported, not gated.
+report_only:
+  - p95_latency_per_bid_s
+  - cost_per_tender_usd

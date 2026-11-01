@@ -116,6 +116,18 @@ def test_not_found_is_reviewed_when_the_bid_has_unreadable_pages(pages: list[Any
     assert _route(unreadable, verdict=Verdict.PASS)[0] is FindingStatus.AUTO_ACCEPTED
 
 
+def test_not_found_is_reviewed_when_any_page_of_the_bid_was_read_by_ocr(pages: list[Any]) -> None:
+    """Found by the eval: OCR can drop a line without lowering a page's mean confidence."""
+    scanned = [
+        p.model_copy(update={"source": PageSource.OCR, "ocr_confidence": 92.0}) if p.number == 6 else p
+        for p in pages
+    ]
+    status, reasons = _route(scanned, evidence=[], verdict=Verdict.NOT_FOUND)
+    assert status is FindingStatus.NEEDS_REVIEW
+    assert reasons == ["not found, but this bid is a scan read by OCR, which can miss text; check the scan"]
+    assert _route(scanned, verdict=Verdict.PASS)[0] is FindingStatus.AUTO_ACCEPTED
+
+
 def test_several_reasons_are_all_reported_without_repeats(pages: list[Any]) -> None:
     flagged = _flag(pages, 4, PageFlag.LOW_CONFIDENCE)
     status, reasons = _route(

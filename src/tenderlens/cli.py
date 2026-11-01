@@ -29,13 +29,6 @@ def _main() -> None:
     configure_logging(get_settings().log_level)
 
 
-def _not_implemented(command: str, phase: int) -> NoReturn:
-    typer.echo(
-        f"`tenderlens {command}` is not implemented yet (planned for phase {phase}).", err=True
-    )
-    raise typer.Exit(code=2)
-
-
 def _fail(exc: TenderLensError) -> NoReturn:
     typer.echo(f"error: {exc.message}", err=True)
     raise typer.Exit(code=1) from exc
@@ -201,10 +194,98 @@ def report(
     typer.echo(f"written: {path}")
 
 
+@app.command()
+def demo(
+    online: bool | None = typer.Option(
+        None, "--online/--offline",
+        help="Default: offline (rule-based stand-in, no network). --online uses the .env provider.",
+    ),
+    data: Path = typer.Option(Path("data/synthetic"), "--data", help="Synthetic dataset folder."),
+) -> None:
+    """Set up the 3-bid demo tender (A clean, B appendix ICV, C Arabic scan) and evaluate it."""
+    import sys
+
+    from tenderlens.core.pipeline import run_evaluation
+
+    sys.path.insert(0, str(Path.cwd()))  # `evals/` lives at the repository root
+    try:
+        from evals.generate import DEFAULT_SEED, generate
+        from evals.synth.plan import DEMO_SET
+    except ModuleNotFoundError as exc:
+        typer.echo(f"error: run this from the repository root ({exc})", err=True)
+        raise typer.Exit(code=2) from exc
+
+    settings = get_settings().model_copy(update={"offline": online is not True})
+    files = {"A": "bid_01", "B": "bid_02", "C": "bid_03"}
+    present = (data / "rfp.pdf").exists() and all(
+        (data / "bids" / f"{b}.pdf").exists() for b in files.values()
+    )
+    if not present:
+        typer.echo(f"generating the demo documents into {data} (fixed seed, about a minute)...")
+        generate(data, DEFAULT_SEED, only=set(DEMO_SET.values()))
+    try:
+        engine = make_engine(settings)
+        init_db(engine)
+        with session_scope(engine) as session:
+            tender = repo.create_tender(session, "TenderLens demo")
+            ingest_document(
+                session, settings, tender.id, DocumentRole.RFP,
+                (data / "rfp.pdf").read_bytes(), "rfp.pdf",
+            )
+            for name, bid in files.items():
+                typer.echo(f"reading bid {name} ({bid}.pdf)...")
+                ingest_document(
+                    session, settings, tender.id, DocumentRole.BID,
+                    (data / "bids" / f"{bid}.pdf").read_bytes(), f"{bid}.pdf", name,
+                )
+        typer.echo("evaluating...")
+        with session_scope(engine) as session:
+            summary = run_evaluation(session, settings, tender.id)
+    except (DataError, FatalError) as exc:
+        _fail(exc)
+    for outcome in summary.outcomes:
+        typer.echo(
+            f"  bid {outcome.bid_id}: {outcome.status}, {outcome.needs_review} item(s) need review"
+        )
+    typer.echo(f"tender: {tender.id}")
+    typer.echo(f"next: `make ui` and pick this tender, or `uv run tenderlens report {tender.id}`")
+
+
 @app.command("eval")
-def eval_() -> None:
-    """Run the evaluation harness."""
-    _not_implemented("eval", 8)
+def eval_(
+    groups: str = typer.Option(
+        "", "--groups", help="Comma-separated tender groups (default: batch_1..batch_8)."
+    ),
+    online: bool | None = typer.Option(
+        None, "--online/--offline",
+        help="--online sends tokenised synthetic text to the provider; default: .env setting.",
+    ),
+    use_cache: bool = typer.Option(False, "--use-cache", help="Reuse cached model answers."),
+    data: Path = typer.Option(Path("data/synthetic"), "--data", help="Synthetic dataset folder."),
+    out_dir: Path = typer.Option(Path("evals/reports"), "--out-dir", help="Report folder."),
+) -> None:
+    """Run the evaluation harness; exits non-zero if a gated metric misses its threshold."""
+    import sys
+
+    sys.path.insert(0, str(Path.cwd()))  # `evals/` lives at the repository root
+    try:
+        from evals.run import evaluate, write_reports
+    except ModuleNotFoundError as exc:
+        typer.echo(f"error: run this from the repository root ({exc})", err=True)
+        raise typer.Exit(code=2) from exc
+
+    settings = get_settings()
+    if online is not None:
+        settings = settings.model_copy(update={"offline": not online})
+    names = [g.strip() for g in groups.split(",") if g.strip()] or None
+    results, thresholds, meta = evaluate(settings, data, names, use_cache)
+    path, passed = write_reports(results, thresholds, meta, out_dir)
+    typer.echo(f"report: {path}")
+    for name, metric in results.metrics.items():
+        typer.echo(f"  {name}: {'n/a' if metric.value is None else f'{metric.value:g}'}")
+    typer.echo(f"gate: {'PASS' if passed else 'FAIL'}")
+    if not passed:
+        raise typer.Exit(code=1)
 
 
 @audit_app.command("verify")

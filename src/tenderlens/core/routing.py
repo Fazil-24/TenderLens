@@ -2,10 +2,13 @@
 
 A finding is NEEDS_REVIEW if any of these hold: the model's confidence is below the threshold, a
 citation is not verified, a cited page is low-confidence OCR, a cited page is suspected of
-prompt injection, or the model could not produce a valid answer. Two additions beyond the spec,
-both found on the Arabic scan of the demo set:
+prompt injection, or the model could not produce a valid answer. Additions beyond the spec,
+found on the Arabic scan of the demo set and by the evaluation harness on all 40 bids:
 - A NOT_FOUND verdict cites nothing, so if the bid has unreadable (low-confidence) pages the item
-  may simply be on one of them: reviewed.
+  may simply be on one of them: reviewed. The same holds for any scanned bid: OCR can drop or
+  garble a line without lowering the page's mean confidence, and a missing item is a serious
+  claim, so NOT_FOUND on a bid with any OCR page is reviewed (the eval found five such verdicts
+  wrong and auto-accepted).
 - A FAIL that cites scanned (OCR) text is reviewed. A FAIL can disqualify a bid, OCR drops values
   (a model once read an empty expiry date as "expired" with full confidence), and a quote from
   garbled text still "verifies" because the garble really is on the page.
@@ -73,10 +76,16 @@ def route(
         )
     if verdict is Verdict.NOT_FOUND:
         unreadable = [p.number for p in pages if PageFlag.LOW_CONFIDENCE in p.flags]
+        scanned = [p.number for p in pages if p.source is PageSource.OCR]
         if unreadable:
             reasons.append(
                 f"not found, but pages {unreadable} could not be read reliably "
                 "and may contain it"
+            )
+        elif scanned:
+            reasons.append(
+                "not found, but this bid is a scan read by OCR, which can miss text; "
+                "check the scan"
             )
     reasons = list(dict.fromkeys(reasons))  # keep order, drop repeats
     return (FindingStatus.NEEDS_REVIEW if reasons else FindingStatus.AUTO_ACCEPTED), reasons
