@@ -10,6 +10,8 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-install-project --no-dev
 COPY src ./src
+COPY evals ./evals
+COPY data ./data
 RUN uv sync --frozen --no-dev
 
 ENV TENDERLENS_OFFLINE=1 \

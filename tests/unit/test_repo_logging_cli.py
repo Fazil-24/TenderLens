@@ -115,9 +115,12 @@ def test_cli_help_lists_commands() -> None:
         assert command in result.output
 
 
-def test_cli_unimplemented_command_fails_loudly() -> None:
-    result = runner.invoke(app, ["eval"])
-    assert result.exit_code == 2
+def test_no_cli_command_is_a_placeholder_any_more() -> None:
+    """Every phase is built: each command has real options and none exits with the old stub code."""
+    for command in ("ingest", "run", "report", "eval", "demo", "purge"):
+        result = runner.invoke(app, [command, "--help"])
+        assert result.exit_code == 0, command
+        assert "not implemented" not in result.output.lower(), command
 
 
 def test_cli_audit_verify_ok_tampered_and_unknown(cli_env: Path) -> None:

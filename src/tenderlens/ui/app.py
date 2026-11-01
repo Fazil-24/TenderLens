@@ -121,7 +121,8 @@ def _decision_form(session: Session, item: ComplianceFinding | ScoreFinding | Ri
                 st.rerun()
     with override_col.expander("Override"):
         if isinstance(item, ComplianceFinding):
-            new_value = st.selectbox("New verdict", [v.value for v in Verdict], key=f"val_{item.id}")
+            options = [v.value for v in Verdict if v is not item.verdict]  # a change, not a repeat
+            new_value = st.selectbox("New verdict", options, key=f"val_{item.id}")
         elif isinstance(item, ScoreFinding):
             new_value = str(
                 st.number_input("New score", 0, item.max_score, 0, key=f"val_{item.id}")
@@ -333,7 +334,7 @@ def page_matrix(session: Session, tender_id: str) -> None:
             flag = " ⚠" if f and f.status is FindingStatus.NEEDS_REVIEW else ""
             edge = "2px solid #b26a00" if flag else "1px solid #ccc"
             cells += (
-                f'<td style="background:{VERDICT_COLOURS[verdict]};border:{edge};text-align:center">'
+                f'<td style="background:{VERDICT_COLOURS[verdict]};color:#1b1b1b;border:{edge};text-align:center">'
                 f"{html.escape(verdict or '?')}{flag}</td>"
             )
         rows += f"<tr><th>{html.escape(bid)}</th>{cells}</tr>"
