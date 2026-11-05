@@ -17,6 +17,9 @@ uv run tenderlens demo      # builds the tender, reads the three bids (C needs O
 make ui                     # the UI opens in the browser
 ```
 
+(If Windows blocks `tenderlens.exe`, use `uv run python -m tenderlens demo` and
+`uv run python -m streamlit run src/tenderlens/ui/app.py`; see the README.)
+
 `demo` prints a tender id; the UI selects the latest tender automatically. Type your name in the
 sidebar first (every decision is recorded with it).
 

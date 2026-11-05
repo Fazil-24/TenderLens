@@ -54,6 +54,20 @@ requests a day per model. Add `--batch` (or `TENDERLENS_BATCH_JUDGMENTS=1`) for 
 list a second model in `TENDERLENS_PROVIDER_CHAIN` (for example `["gemini:gemini-3.1-flash-lite",
 "gemini:gemini-flash-latest"]`; each model has its own quota). See ADR-042.
 
+### If Windows blocks `tenderlens.exe`
+
+Some machines refuse to run the launcher `uv` generates ("An Application Control policy has blocked
+this file", os error 4551). Run everything through Python instead; it is the same program:
+
+```bash
+uv run python -m tenderlens demo
+uv run python -m streamlit run src/tenderlens/ui/app.py      # the UI (instead of `make ui`)
+uv run python -m uvicorn tenderlens.api.app:create_app --factory   # the API
+```
+
+Every `uv run tenderlens ...` command in this README can be written `uv run python -m tenderlens ...`.
+`make` is not installed on Windows by default; the commands behind each target are in the Makefile.
+
 ### Tesseract (for scanned bids)
 
 | System | Install |

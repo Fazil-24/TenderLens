@@ -26,3 +26,8 @@ ui:
 
 api:
 	uv run uvicorn tenderlens.api.app:create_app --factory --reload
+
+# If Windows blocks the generated launchers (Application Control), use the module form:
+#   uv run python -m tenderlens demo
+#   uv run python -m streamlit run src/tenderlens/ui/app.py
+#   uv run python -m uvicorn tenderlens.api.app:create_app --factory
