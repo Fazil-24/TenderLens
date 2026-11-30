@@ -1,0 +1,61 @@
+# Lint, types, tests and the offline demo on Linux, the system the hosted app runs on.
+# No secrets: everything runs with the offline stand-in.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System packages (the list the hosted app installs)
+        run: |
+          sudo apt-get update
+          xargs -a packages.txt sudo apt-get install -y --no-install-recommends
+
+      - name: Python packages
+        run: |
+          pipx install uv==0.13.4
+          uv sync --frozen
+
+      - name: Ruff
+        run: |
+          set -o pipefail
+          uv run ruff check . 2>&1 | tee ruff.log || { touch ruff.failed; exit 1; }
+
+      - name: Mypy
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          uv run mypy 2>&1 | tee mypy.log || { touch mypy.failed; exit 1; }
+
+      - name: Pytest
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          uv run pytest -ra --tb=short --durations=10 2>&1 | tee pytest.log \
+            || { touch pytest.failed; exit 1; }
+
+      - name: Offline demo, end to end
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          uv run tenderlens demo 2>&1 | tee demo.log || { touch demo.failed; exit 1; }
+
+      # job logs need a signed-in reader; annotations on a public repository do not
+      - name: Show the end of each failed log as an annotation
+        if: failure()
+        run: |
+          for name in ruff mypy pytest demo; do
+            [ -f "$name.failed" ] || continue
+            body=$(tail -c 3800 "$name.log" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=$name::$body"
+          done

@@ -532,6 +532,27 @@ Also fixed on the way: a run that printed an error line containing Arabic crashe
 Windows console encoding after the results were stored; the CLI now replaces unencodable
 characters.
 
+## ADR-043: Hosted demo on Streamlit Community Cloud, behind a passcode
+The owner asked for a deployment. The spec puts cloud deployment and authentication out of scope,
+so this is a **deviation**, kept as small as possible: the UI only, on a free host, for showing the
+synthetic demo (`docs/DEPLOY.md`). Hugging Face Docker Spaces was considered and set aside because
+new accounts appear to need a paid plan for it; paid container hosts would cost money.
+- `streamlit_app.py` puts the packages on the path, copies host secrets into the environment and
+  **refuses to start with a model key and no passcode**.
+- `TENDERLENS_UI_PASSCODE` is one shared passcode compared in constant time. It is not
+  authentication: no users, no roles, no lockout beyond a one-second delay. Officer names are still
+  typed.
+- A **Load the demo tender** button (shared code with `tenderlens demo`, `tenderlens/demo.py`)
+  generates and reads the synthetic documents, because a new host has no data.
+- `packages.txt` installs Tesseract (Arabic and English) and the DejaVu font the generator needs.
+- Storage is the host's local disk and is lost on restart.
+
+## ADR-044: A GitHub Actions check on Linux
+The development machine's Windows Application Control policy began blocking the project's Python
+interpreter, so nothing could be run locally. `.github/workflows/check.yml` runs ruff, mypy,
+pytest and the offline demo on every push, on Ubuntu with the packages in `packages.txt`: the same
+system the hosted app uses. It needs no secrets and has read-only permission on the repository.
+
 ## Deviations from the spec (phase 9)
 - **Extra command:** `tenderlens demo` (and `make demo`), to meet "a new user runs the demo in
   under 10 minutes".

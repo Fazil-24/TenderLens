@@ -7,8 +7,9 @@ government entity could run. None of this is built.
 
 - Authentication and roles (the UI and API trust whoever reaches them; the officer name is typed)
 - Multi-tenancy and per-entity isolation
-- Cloud deployment (a `Dockerfile` and `Makefile` exist; the container image has not been built or
-  run in this environment)
+- Production cloud deployment (only a passcode-protected demo of the UI is described, in
+  [DEPLOY.md](DEPLOY.md); a `Dockerfile` and `Makefile` exist; the container image has not been
+  built or run in this environment)
 - Integration with an e-procurement system
 - Concurrent tenders and concurrent officers on one tender
 - An Arabic user interface (documents are Arabic and English; the UI is English)

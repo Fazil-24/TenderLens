@@ -214,50 +214,27 @@ def demo(
     data: Path = typer.Option(Path("data/synthetic"), "--data", help="Synthetic dataset folder."),
 ) -> None:
     """Set up the 3-bid demo tender (A clean, B appendix ICV, C Arabic scan) and evaluate it."""
+    from tenderlens import demo as demo_tender
     from tenderlens.core.pipeline import run_evaluation
 
     sys.path.insert(0, str(Path.cwd()))  # `evals/` lives at the repository root
-    try:
-        from evals.generate import DEFAULT_SEED, generate
-        from evals.synth.plan import DEMO_SET
-    except ModuleNotFoundError as exc:
-        typer.echo(f"error: run this from the repository root ({exc})", err=True)
-        raise typer.Exit(code=2) from exc
-
     settings = get_settings().model_copy(update={"offline": online is not True})
-    files = {"A": "bid_01", "B": "bid_02", "C": "bid_03"}
-    present = (data / "rfp.pdf").exists() and all(
-        (data / "bids" / f"{b}.pdf").exists() for b in files.values()
-    )
-    if not present:
-        typer.echo(f"generating the demo documents into {data} (fixed seed, about a minute)...")
-        generate(data, DEFAULT_SEED, only=set(DEMO_SET.values()))
     try:
         engine = make_engine(settings)
         init_db(engine)
         with session_scope(engine) as session:
-            tender = repo.create_tender(session, "TenderLens demo")
-            ingest_document(
-                session, settings, tender.id, DocumentRole.RFP,
-                (data / "rfp.pdf").read_bytes(), "rfp.pdf",
-            )
-            for name, bid in files.items():
-                typer.echo(f"reading bid {name} ({bid}.pdf)...")
-                ingest_document(
-                    session, settings, tender.id, DocumentRole.BID,
-                    (data / "bids" / f"{bid}.pdf").read_bytes(), f"{bid}.pdf", name,
-                )
+            tender_id = demo_tender.create_tender(session, settings, data, typer.echo)
         typer.echo("evaluating...")
         with session_scope(engine) as session:
-            summary = run_evaluation(session, settings, tender.id)
+            summary = run_evaluation(session, settings, tender_id)
     except (DataError, FatalError) as exc:
         _fail(exc)
     for outcome in summary.outcomes:
         typer.echo(
             f"  bid {outcome.bid_id}: {outcome.status}, {outcome.needs_review} item(s) need review"
         )
-    typer.echo(f"tender: {tender.id}")
-    typer.echo(f"next: `make ui` and pick this tender, or `uv run tenderlens report {tender.id}`")
+    typer.echo(f"tender: {tender_id}")
+    typer.echo(f"next: `make ui` and pick this tender, or `uv run tenderlens report {tender_id}`")
 
 
 @app.command("eval")

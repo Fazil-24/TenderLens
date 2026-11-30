@@ -68,6 +68,10 @@ uv run python -m uvicorn tenderlens.api.app:create_app --factory   # the API
 Every `uv run tenderlens ...` command in this README can be written `uv run python -m tenderlens ...`.
 `make` is not installed on Windows by default; the commands behind each target are in the Makefile.
 
+### Hosted demo
+
+[docs/DEPLOY.md](docs/DEPLOY.md) puts the UI on Streamlit Community Cloud behind a shared passcode.
+
 ### Tesseract (for scanned bids)
 
 | System | Install |
@@ -136,6 +140,7 @@ set** because the key available allows too few calls.
 ## Limits of this proof of concept
 
 One tender at a time with up to five bids, a single user, no authentication, SQLite, English
-interface, no integration with an e-procurement system (see
+interface (the hosted demo has one shared passcode only), no integration with an e-procurement
+system (see
 [docs/PRODUCTION_PATH.md](docs/PRODUCTION_PATH.md)). Scores are the weakest part: a wrong score can
 be auto-accepted, so officers should look at the evidence, and the eval is the way to measure it.

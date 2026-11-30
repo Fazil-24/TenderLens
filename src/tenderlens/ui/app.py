@@ -6,8 +6,11 @@ display only; nothing shown here is ever sent to a model. The committee notice i
 
 from __future__ import annotations
 
+import hmac
 import html
+import sys
 import tempfile
+import time
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -17,6 +20,7 @@ import streamlit as st
 from sqlalchemy import Engine
 from sqlmodel import Session
 
+from tenderlens import demo
 from tenderlens.config import Settings, get_settings
 from tenderlens.core import service
 from tenderlens.core.aggregate import weighted_score
@@ -71,6 +75,39 @@ def _show(error: Exception) -> None:
 def _settings() -> Settings:
     base = get_settings()
     return base.model_copy(update={"offline": not st.session_state.get("online", not base.offline)})
+
+
+def _unlocked(settings: Settings) -> bool:
+    """True when no passcode is configured or this browser session has entered it."""
+    if settings.ui_passcode is None or st.session_state.get("unlocked"):
+        return True
+    with st.form("unlock"):
+        entered = st.text_input("Passcode", type="password", key="passcode")
+        submitted = st.form_submit_button("Open")
+    if submitted:
+        if hmac.compare_digest(entered.encode(), settings.ui_passcode.get_secret_value().encode()):
+            st.session_state["unlocked"] = True
+            st.rerun()
+        time.sleep(1)  # slows guessing within one session
+        st.error("Wrong passcode.")
+    return False
+
+
+def _load_demo(session: Session) -> None:
+    settings = get_settings()
+    root = str(Path.cwd())
+    if root not in sys.path:
+        sys.path.append(root)  # `evals/` lives at the repository root
+    try:
+        with st.status("Preparing the demo tender (a few minutes the first time)...") as status:
+            demo.create_tender(session, settings, settings.data_dir / "synthetic", st.write)
+            session.commit()
+            status.update(label="Demo tender ready", state="complete")
+    except Exception as exc:
+        session.rollback()
+        _show(exc)
+    else:
+        st.rerun()
 
 
 # ----------------------------------------------------------------------------- shared widgets
@@ -463,6 +500,8 @@ def main() -> None:
     st.title("TenderLens")
     st.info(NOTICE)
     settings = get_settings()
+    if not _unlocked(settings):
+        return
     with _session() as session:
         tenders = repo.list_tenders(session)
         with st.sidebar:
@@ -484,9 +523,16 @@ def main() -> None:
                 repo.create_tender(session, new_name.strip())
                 session.commit()
                 st.rerun()
+            wants_demo = st.button(
+                "Load the demo tender", key="load_demo",
+                help="Three fictional bids: one clean, one with a document in an appendix, "
+                "one Arabic scan.",
+            )
             page = st.radio("Page", PAGES)
+        if wants_demo:
+            _load_demo(session)
         if tender_id is None:
-            st.info("Create a tender in the sidebar to begin.")
+            st.info("Create a tender, or load the demo tender, in the sidebar to begin.")
             return
         try:
             RENDER[page](session, tender_id)

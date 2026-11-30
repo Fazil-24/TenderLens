@@ -17,7 +17,8 @@ class Settings(BaseSettings):
     )
 
     @field_validator(
-        "tessdata_dir", "google_api_key", "openai_api_key", "openai_base_url", mode="before"
+        "tessdata_dir", "google_api_key", "openai_api_key", "openai_base_url", "ui_passcode",
+        mode="before",
     )
     @classmethod
     def _empty_means_unset(cls, value: Any) -> Any:
@@ -29,6 +30,9 @@ class Settings(BaseSettings):
     data_dir: Path = Path("var")
     database_url: str = ""
     log_level: str = "INFO"
+
+    # asked for before the UI shows anything; required by the hosted entry point when a key is set
+    ui_passcode: SecretStr | None = None
 
     # intake limits
     max_file_mb: int = 50
