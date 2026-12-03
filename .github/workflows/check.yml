@@ -1,4 +1,4 @@
-# Lint, types, tests and the offline demo on Linux, the system the hosted app runs on.
+# Lint, types, the offline demo and the tests on Linux, the system the hosted app runs on.
 # No secrets: everything runs with the offline stand-in.
 name: check
 
@@ -9,10 +9,15 @@ on:
 permissions:
   contents: read
 
+env:
+  # Tesseract's own threads fight with parallel OCR workers on small Linux machines
+  OMP_THREAD_LIMIT: "1"
+  PYTHONUNBUFFERED: "1"
+
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
 
@@ -37,24 +42,37 @@ jobs:
           set -o pipefail
           uv run mypy 2>&1 | tee mypy.log || { touch mypy.failed; exit 1; }
 
-      - name: Pytest
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          uv run pytest -ra --tb=short --durations=10 2>&1 | tee pytest.log \
-            || { touch pytest.failed; exit 1; }
-
+      # first, because it is what the hosted app does; `timeout` keeps the log when something hangs
       - name: Offline demo, end to end
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
-          uv run tenderlens demo 2>&1 | tee demo.log || { touch demo.failed; exit 1; }
+          start=$(date +%s)
+          timeout 20m uv run tenderlens demo 2>&1 | tee demo.log || { touch demo.failed; exit 1; }
+          echo "::notice title=demo::finished in $(( $(date +%s) - start )) seconds"
+
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          timeout 40m uv run pytest tests/unit -v -ra --tb=short --durations=15 \
+            -o faulthandler_timeout=600 2>&1 | tee unit.log || { touch unit.failed; exit 1; }
+          echo "::notice title=unit::$(tail -n 1 unit.log)"
+
+      - name: Integration tests
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          timeout 35m uv run pytest tests/integration -v -ra --tb=short --durations=15 \
+            -o faulthandler_timeout=600 2>&1 | tee integration.log \
+            || { touch integration.failed; exit 1; }
+          echo "::notice title=integration::$(tail -n 1 integration.log)"
 
       # job logs need a signed-in reader; annotations on a public repository do not
       - name: Show the end of each failed log as an annotation
         if: failure()
         run: |
-          for name in ruff mypy pytest demo; do
+          for name in ruff mypy demo unit integration; do
             [ -f "$name.failed" ] || continue
             body=$(tail -c 3800 "$name.log" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error title=$name::$body"
